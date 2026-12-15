@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="scroll_bottom">Go to last entry</string>
+    <string name="filter_any">Any</string>
+    <string name="selected_count">Selected: %1$d</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied to clipboard</string>
+    <string name="copy_failed">Could not copy the selected entries</string>
+    <string name="copy_too_large">Selection is too large to copy. Select fewer entries.</string>
+    <string name="exclude_loggers">Exclude loggers</string>
     <string name="open">Open</string>
     <string name="choose_log">Choose a log from ZIP</string>
     <string name="search">Search</string>
@@ -22,6 +30,7 @@
     <string name="error_log_size">The log exceeds the extraction limit</string>
     <string name="error_file_unavailable">The file is unavailable</string>
     <string name="error_archive_size">The archive exceeds the cache limit</string>
+    <string name="error_archive_copy">Could not copy the archive to the local cache</string>
     <string name="error_archive_entries">The ZIP archive has too many entries</string>
     <string name="error_archive_no_logs">The archive contains no .log, .txt, or .log4j files</string>
     <string name="error_log_xml_invalid">The Log4j XML log is damaged or unsupported</string>

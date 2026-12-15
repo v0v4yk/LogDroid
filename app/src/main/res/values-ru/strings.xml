@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="error_archive_copy">Не удалось скопировать архив в локальный кэш</string>
+    <string name="scroll_bottom">К последней записи</string>
+    <string name="filter_any">Любой</string>
+    <string name="selected_count">Выбрано: %1$d</string>
+    <string name="copy">Копировать</string>
+    <string name="copied">Скопировано в буфер</string>
+    <string name="copy_failed">Не удалось скопировать выбранные записи</string>
+    <string name="copy_too_large">Выборка слишком велика для копирования. Выберите меньше записей.</string>
+    <string name="exclude_loggers">Исключить логгеры</string>
     <string name="open">Открыть</string>
     <string name="choose_log">Выбрать лог из ZIP</string>
     <string name="search">Поиск</string>

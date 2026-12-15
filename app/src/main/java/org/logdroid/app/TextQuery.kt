@@ -10,13 +10,38 @@ data class Filters(
     val excludes: String = "",
     val levels: Set<String> = emptySet(),
     val included: Set<String> = emptySet(),
-    val excluded: Set<String> = emptySet()
+    val excluded: Set<String> = emptySet(),
+    val excludedLevels: Set<String> = emptySet()
 ) {
     val count get() = listOf(contains.isNotEmpty(), excludes.isNotEmpty(), levels.isNotEmpty(),
-        included.isNotEmpty(), excluded.isNotEmpty()).count { it }
+        included.isNotEmpty(), excluded.isNotEmpty(), excludedLevels.isNotEmpty()).count { it }
 
-    fun accepts(event: Event) = (levels.isEmpty() || event.level in levels) &&
+    fun accepts(event: Event) = event.level !in excludedLevels && (levels.isEmpty() || event.level in levels) &&
         (included.isEmpty() || event.logger in included) && event.logger !in excluded
+}
+
+internal const val CLIPBOARD_CHAR_LIMIT = 128 * 1024
+
+internal suspend fun clipboardText(input: RandomAccessFile, events: Collection<Event>): String? {
+    val result = StringBuilder()
+    val buffer = CharArray(4096)
+    for (event in events.sortedBy { it.id }) {
+        currentCoroutineContext().ensureActive()
+        if (result.isNotEmpty() && result.last() != '\n') result.append('\n')
+        if (event.time.isNotEmpty()) result.append(event.time).append(": ")
+        val end = Math.addExact(event.offset, event.length)
+        require(event.messageOffset in event.offset..end && end <= input.length())
+        val message = reader(input, event.messageOffset, end)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = message.read(buffer)
+            if (count < 0) break
+            if (result.length + count > CLIPBOARD_CHAR_LIMIT) return null
+            result.append(buffer, 0, count)
+        }
+        if (result.length > CLIPBOARD_CHAR_LIMIT) return null
+    }
+    return result.toString()
 }
 
 internal class Substring(pattern: String, private val countAll: Boolean = false) {
