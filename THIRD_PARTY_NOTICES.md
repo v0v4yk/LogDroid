@@ -1,0 +1,6 @@
+# Компоненты
+
+Kotlin, Kotlin Coroutines, AndroidX Activity, Compose, Material 3, Lifecycle, Room и Paging распространяются под Apache License 2.0. См. LICENSE.
+
+JUnit 4 применяется в тестах и распространяется под Eclipse Public License 1.0. https://junit.org/junit4/license.html
+

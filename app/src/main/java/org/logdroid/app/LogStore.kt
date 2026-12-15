@@ -1,0 +1,162 @@
+package org.logdroid.app
+
+import androidx.paging.PagingSource
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+@Entity
+data class Event(
+    @PrimaryKey val id: Long,
+    val offset: Long,
+    val length: Long,
+    val messageOffset: Long,
+    val time: String,
+    val level: String,
+    val logger: String
+)
+
+@Dao
+interface Events {
+    @Insert suspend fun insert(events: List<Event>)
+    @Query("SELECT * FROM Event ORDER BY id") fun pages(): PagingSource<Int, Event>
+    @Query("SELECT * FROM Event WHERE id > :after ORDER BY id LIMIT 256")
+    suspend fun batch(after: Long): List<Event>
+    @Query("SELECT COUNT(*) FROM Event") fun count(): kotlinx.coroutines.flow.Flow<Int>
+    @Query("SELECT DISTINCT logger FROM Event WHERE logger != '' ORDER BY logger LIMIT 2000")
+    suspend fun loggers(): List<String>
+    @Query("SELECT * FROM Event WHERE id = :id") suspend fun get(id: Long): Event?
+    @Insert suspend fun select(rows: List<Selection>)
+    @Query("DELETE FROM Selection") suspend fun clearSelection()
+    @Query("SELECT Event.* FROM Selection JOIN Event ON Event.id = Selection.eventId ORDER BY Selection.position")
+    fun selectedPages(): PagingSource<Int, Event>
+    @Query("SELECT * FROM Selection WHERE matched AND (:position IS NULL OR position > :position) ORDER BY position LIMIT 1")
+    suspend fun next(position: Int?): Selection?
+    @Query("SELECT * FROM Selection WHERE matched AND (:position IS NULL OR position < :position) ORDER BY position DESC LIMIT 1")
+    suspend fun previous(position: Int?): Selection?
+}
+
+@Entity(indices = [androidx.room.Index(value = ["matched", "position"])])
+data class Selection(@PrimaryKey val position: Int, val eventId: Long, val matched: Boolean, val occurrences: Long)
+
+@Database(entities = [Event::class, Selection::class], version = 1, exportSchema = false)
+abstract class LogDatabase : RoomDatabase() {
+    abstract fun events(): Events
+}
+
+internal data class Header(val time: String, val level: String, val logger: String, val messageIndex: Int)
+
+internal object PatternLayoutParser {
+    private const val time = """(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[,.]\d{3})"""
+    private const val level = "(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)"
+    private val layouts = listOf(
+        Regex("""^${time}\s+(?:\[[^]]*]\s+)?${level}\s+(\S+)\s+-\s"""),
+        Regex("""^${level}\s+${time}\s+(?:\[[^]]*]\s+)?(\S+)\s+-\s""")
+    )
+
+    fun parse(line: String): Header? {
+        layouts.forEachIndexed { index, layout ->
+            val match = layout.find(line) ?: return@forEachIndexed
+            val groups = match.groupValues
+            return Header(groups[1 + index], groups[2 - index], groups[3], match.range.last + 1)
+        }
+        return null
+    }
+}
+
+internal const val GIB = 1024L * 1024 * 1024
+internal const val MAX_BYTES = 3 * GIB
+internal const val RESERVE = GIB / 8
+
+internal fun checkSpace(directory: File) {
+    checkLog(directory.usableSpace > RESERVE, R.string.error_no_space)
+}
+
+internal suspend fun indexLog(
+    source: InputStream,
+    target: File,
+    insert: suspend (List<Event>) -> Unit,
+    progress: (Long) -> Unit
+): Long {
+    val context = currentCoroutineContext()
+    val buffer = ByteArray(64 * 1024)
+    val prefix = ByteArrayOutputStream(4096)
+    val pending = ArrayList<Event>(128)
+    var position = 0L
+    var lineStart = 0L
+    var nextId = 1L
+    var open: Event? = null
+    // Decide the format from the first nonblank line.
+    var structured: Boolean? = null
+
+    fun finish(end: Long) {
+        open?.let { pending.add(it.copy(length = end - it.offset)) }
+        open = null
+    }
+
+    fun line(end: Long) {
+        val text = prefix.toString(Charsets.UTF_8.name())
+        prefix.reset()
+        val header = PatternLayoutParser.parse(text)
+        if (structured == null && text.isNotBlank()) structured = header != null
+        if (header != null && structured == true || structured != true || open == null) {
+            finish(lineStart)
+            checkLog(nextId <= 12_000_000L, R.string.error_entry_limit)
+            val fields = header.takeIf { structured == true }
+            val messageOffset = fields?.let { text.take(it.messageIndex).toByteArray().size } ?: 0
+            open = Event(nextId++, lineStart, 0, lineStart + messageOffset,
+                fields?.time.orEmpty(), fields?.level.orEmpty(), fields?.logger.orEmpty())
+        }
+        lineStart = end
+    }
+
+    target.outputStream().use { output ->
+        while (true) {
+            context.ensureActive()
+            val size = source.read(buffer)
+            if (size < 0) break
+            checkLog(position + size <= MAX_BYTES, R.string.error_log_size)
+            checkSpace(target.parentFile!!)
+            output.write(buffer, 0, size)
+            for (index in 0 until size) {
+                val value = buffer[index].toInt() and 255
+                if (value == 10) line(position + index + 1)
+                else if (prefix.size() < 4096) prefix.write(value)
+            }
+            position += size
+            progress(position)
+            if (pending.size >= 128) {
+                output.flush()
+                insert(pending.toList())
+                pending.clear()
+            }
+        }
+        if (lineStart != position) line(position)
+        finish(position)
+        output.flush()
+        if (pending.isNotEmpty()) insert(pending.toList())
+    }
+    return position
+}
+
+internal fun preview(file: File, event: Event, maxBytes: Int = 8192): TextWindow =
+    RandomAccessFile(file, "r").use { input ->
+        val end = Math.addExact(event.offset, event.length)
+        require(event.messageOffset in event.offset..end && end <= input.length())
+        val remaining = end - event.messageOffset
+        val bytes = ByteArray(minOf(maxBytes.toLong(), remaining).toInt())
+        input.seek(event.messageOffset)
+        input.readFully(bytes)
+        TextWindow(bytes.toString(Charsets.UTF_8).trimEnd('\r', '\n'), truncated = remaining > maxBytes)
+    }
+

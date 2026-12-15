@@ -1,28 +1,35 @@
 # LogDroid
-Android log4j viewer
 
-Офлайн-просмотрщик логов для Android. Открывает UTF-8 файлы и ZIP через системный выбор файлов и меню «Поделиться». Логи и индекс остаются в приватном кэше приложения. При запуске нового процесса кэш импортов очищается.
+English · [Русский](README.ru.md)
 
-## Установка и сборка
+LogDroid is an offline Log4j viewer for Android. It opens UTF-8 logs and ZIP archives through the system file picker and Share menu. Logs and their index stay in the app's private cache. The import cache is cleared when a new app process starts.
 
-Подписанный APK публикуется через GitHub Releases. Откройте APK на Android 8.0 или новее и подтвердите установку из выбранного источника.
+The interface supports English and Russian. LogDroid follows the Android language setting and uses English for other languages. On Android 13 and later, you can choose a language specifically for LogDroid in system settings.
 
-Для локальной сборки нужны JDK 17 и Android SDK 35. Укажите путь к SDK через ANDROID_HOME или local.properties.
+## Installation and build
+
+Signed APKs are distributed through GitHub Releases. Open the APK on Android 8.0 or later and approve installation from the selected source.
+
+Local builds require JDK 17 and Android SDK 35. Set the SDK path through `ANDROID_HOME` or `local.properties`.
 
 - Windows — `gradlew.bat testDebugUnitTest lintDebug assembleDebug`
-- Linux и macOS — `bash gradlew testDebugUnitTest lintDebug assembleDebug`
+- Linux and macOS — `bash gradlew testDebugUnitTest lintDebug assembleDebug`
 - Debug APK — `app/build/outputs/apk/debug/app-debug.apk`
 
-## Форматы
+## Log formats
 
-Предварительные шаблоны для UTF-8 логов содержат timestamp с миллисекундами, уровень и полное имя логгера перед разделителем ` - `. Уровень может предшествовать времени. Между временем и уровнем или логгером допускается имя потока в квадратных скобках. В структурированном режиме продолжение строки относится к предыдущему событию. Для других форматов используется построчный просмотр.
+The initial UTF-8 layouts expect a timestamp with milliseconds, a level, and the full logger name before the ` - ` separator. The level may appear before the timestamp. A thread name in square brackets may appear between the timestamp and the level or logger name. Structured logs attach continuation lines to the preceding event. Other formats are displayed line by line.
 
-Проектный лимит распаковки одного лога — 3 ГиБ и 12 млн событий. Плотный лог может достичь лимита событий раньше лимита байтов. Кэш ZIP и индекс занимают дополнительное место. Во время импорта приложение сохраняет резерв в 128 МиБ свободного места.
+Each log is limited to 3 GiB after extraction and 12 million events. Dense logs can reach the event limit first. The ZIP cache and index require additional storage. During imports, the app checks that 128 MiB of free space is available.
 
-## Релиз
+## Releases
 
-В окружении GitHub Actions `release` настройте секреты `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Храните резервную копию ключа отдельно. Перед каждым тегом обновите versionName и versionCode в app/build.gradle.kts. Для обновлений сохраняйте applicationId и ключ подписи.
+Configure `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in the GitHub Actions `release` environment. Keep a separate backup of the signing key. Update `versionName` and `versionCode` in `app/build.gradle.kts` before tagging a release. Keep the same `applicationId` and signing key for updates.
 
-## Лицензия
+## Contributing
 
-Apache-2.0. Сведения о зависимостях приведены в THIRD_PARTY_NOTICES.md.
+Write commit messages in English.
+
+## License
+
+Apache-2.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency notices.

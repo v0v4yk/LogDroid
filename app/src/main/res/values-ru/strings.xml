@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open">Открыть</string>
+    <string name="choose_log">Выбрать лог из ZIP</string>
+    <string name="search">Поиск</string>
+    <string name="filters">Фильтры</string>
+    <string name="filters_count">Фильтры (%1$d)</string>
+    <string name="read_progress">Прочитано: %1$d КиБ</string>
+    <string name="cancel">Отмена</string>
+    <string name="archive_logs">Логи в архиве</string>
+    <string name="close">Закрыть</string>
+    <string name="contains">Содержит</string>
+    <string name="exclude">Исключить</string>
+    <string name="logger_name">Имя логгера</string>
+    <string name="include">Включить</string>
+    <string name="reset">Сбросить</string>
+    <string name="apply">Применить</string>
+    <string name="log_file">Лог</string>
+    <string name="truncated_entry">… (показано начало записи)</string>
+    <string name="error_no_space">Недостаточно места в локальном кэше</string>
+    <string name="error_entry_limit">Превышен лимит количества записей</string>
+    <string name="error_log_size">Лог превышает лимит распаковки</string>
+    <string name="error_file_unavailable">Файл недоступен</string>
+    <string name="error_archive_size">Архив превышает лимит кэша</string>
+    <string name="error_archive_entries">Слишком много элементов в ZIP</string>
+    <string name="error_archive_no_logs">В архиве нет файлов .log или .txt</string>
+    <string name="error_archive_duplicates">В ZIP повторяются имена логов</string>
+    <string name="error_archive_entry_unavailable">Элемент архива недоступен</string>
+    <string name="error_zip_invalid">ZIP повреждён</string>
+    <string name="error_zip_split">Многотомный ZIP не поддерживается</string>
+    <string name="error_zip64_invalid">ZIP64 повреждён или разделён на тома</string>
+    <string name="error_zip_catalog_limit">Каталог ZIP превышает допустимый размер</string>
+    <string name="error_zip_catalog_invalid">Каталог ZIP повреждён</string>
+    <string name="error_open">Не удалось открыть лог</string>
+    <string name="error_search">Ошибка поиска</string>
+    <plurals name="entry_count">
+        <item quantity="one">%1$d запись</item>
+        <item quantity="few">%1$d записи</item>
+        <item quantity="many">%1$d записей</item>
+        <item quantity="other">%1$d записи</item>
+    </plurals>
+    <plurals name="match_count">
+        <item quantity="one">%1$d совпадение</item>
+        <item quantity="few">%1$d совпадения</item>
+        <item quantity="many">%1$d совпадений</item>
+        <item quantity="other">%1$d совпадения</item>
+    </plurals>
+</resources>

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open">Open</string>
+    <string name="choose_log">Choose a log from ZIP</string>
+    <string name="search">Search</string>
+    <string name="filters">Filters</string>
+    <string name="filters_count">Filters (%1$d)</string>
+    <string name="read_progress">Read: %1$d KiB</string>
+    <string name="cancel">Cancel</string>
+    <string name="archive_logs">Logs in archive</string>
+    <string name="close">Close</string>
+    <string name="contains">Contains</string>
+    <string name="exclude">Exclude</string>
+    <string name="logger_name">Logger name</string>
+    <string name="include">Include</string>
+    <string name="reset">Reset</string>
+    <string name="apply">Apply</string>
+    <string name="log_file">Log</string>
+    <string name="truncated_entry">… (showing the start of the entry)</string>
+    <string name="error_no_space">Not enough space in the local cache</string>
+    <string name="error_entry_limit">The log has too many entries</string>
+    <string name="error_log_size">The log exceeds the extraction limit</string>
+    <string name="error_file_unavailable">The file is unavailable</string>
+    <string name="error_archive_size">The archive exceeds the cache limit</string>
+    <string name="error_archive_entries">The ZIP archive has too many entries</string>
+    <string name="error_archive_no_logs">The archive contains no .log or .txt files</string>
+    <string name="error_archive_duplicates">Log filenames are duplicated in the ZIP archive</string>
+    <string name="error_archive_entry_unavailable">The archive entry is unavailable</string>
+    <string name="error_zip_invalid">The ZIP archive is damaged</string>
+    <string name="error_zip_split">Split ZIP archives are unsupported</string>
+    <string name="error_zip64_invalid">The ZIP64 archive is damaged or split</string>
+    <string name="error_zip_catalog_limit">The ZIP directory exceeds its size limit</string>
+    <string name="error_zip_catalog_invalid">The ZIP directory is damaged</string>
+    <string name="error_open">Could not open the log</string>
+    <string name="error_search">Could not search the log</string>
+    <plurals name="entry_count">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+    <plurals name="match_count">
+        <item quantity="one">%1$d match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
+</resources>
