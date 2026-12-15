@@ -12,6 +12,9 @@ private const val ENTRY_SIGNATURE = 0x02014b50
 private const val MAX_ENTRIES = 20_000
 private const val MAX_DIRECTORY_BYTES = 16L * 1024 * 1024
 
+internal fun isLogArchiveEntry(name: String): Boolean =
+    name.endsWith(".log", true) || name.endsWith(".txt", true) || name.endsWith(".log4j", true)
+
 internal fun validateZipCatalog(file: File) = RandomAccessFile(file, "r").use { input ->
     val size = input.length()
     checkLog(size >= 22, R.string.error_zip_invalid)

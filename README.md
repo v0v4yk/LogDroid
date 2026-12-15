@@ -18,7 +18,7 @@ Local builds require JDK 17 and Android SDK 35. Set the SDK path through `ANDROI
 
 ## Log formats
 
-The initial UTF-8 layouts expect a timestamp with milliseconds, a level, and the full logger name before the ` - ` separator. The level may appear before the timestamp. A thread name in square brackets may appear between the timestamp and the level or logger name. Structured logs attach continuation lines to the preceding event. Other formats are displayed line by line.
+Log4j XML events are supported in loose `.log4j` files and inside ZIP archives. Each event includes its decoded message and any stack trace. The plain-text layouts expect a timestamp with milliseconds, a level, and the full logger name before the ` - ` separator. The level may appear before the timestamp. A thread name in square brackets may appear between the timestamp and the level or logger name. Structured plain-text logs attach continuation lines to the preceding event. Other formats are displayed line by line.
 
 Each log is limited to 3 GiB after extraction and 12 million events. Dense logs can reach the event limit first. The ZIP cache and index require additional storage. During imports, the app checks that 128 MiB of free space is available.
 

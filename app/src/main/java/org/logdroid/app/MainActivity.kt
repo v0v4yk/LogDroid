@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,9 +18,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -83,9 +88,19 @@ private fun Viewer(model: ViewerModel) {
     val listState = key(state.session) { rememberLazyListState() }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf(model.query) }
+    var searchOpen by rememberSaveable { mutableStateOf(model.query.isNotEmpty()) }
+    val searchFocus = remember { FocusRequester() }
     var filters by remember { mutableStateOf(model.filters) }
     var showFilters by remember { mutableStateOf(false) }
     var showArchive by remember { mutableStateOf(false) }
+
+    fun closeSearch() {
+        searchOpen = false
+        query = ""
+        model.updateQuery(query, filters)
+    }
+
+    BackHandler(enabled = searchOpen) { closeSearch() }
 
     fun move(forward: Boolean) {
         scope.launch {
@@ -113,28 +128,39 @@ private fun Viewer(model: ViewerModel) {
                 TextButton(onClick = { showArchive = true }) { Text(state.entry ?: stringResource(R.string.choose_log)) }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it.take(4096); model.updateQuery(query, filters) },
-                    label = { Text(stringResource(R.string.search)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(enabled = state.matches > 0L, onClick = { move(false) }) { Text("↑") }
-                TextButton(enabled = state.matches > 0L, onClick = { move(true) }) { Text("↓") }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showFilters = true }) {
                     Text(if (filters.count == 0) stringResource(R.string.filters)
                         else stringResource(R.string.filters_count, filters.count))
                 }
                 Text(pluralStringResource(R.plurals.entry_count, state.count, state.count), Modifier.weight(1f))
+                if (searchOpen) {
+                    TextButton(onClick = ::closeSearch) { Text(stringResource(R.string.close)) }
+                } else {
+                    IconButton(onClick = { searchOpen = true }) {
+                        Icon(painterResource(R.drawable.ic_search), contentDescription = stringResource(R.string.search))
+                    }
+                }
+            }
+            if (searchOpen) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.take(4096); model.updateQuery(query, filters) },
+                        label = { Text(stringResource(R.string.search)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).focusRequester(searchFocus)
+                    )
+                    TextButton(enabled = state.matches > 0L, onClick = { move(false) }) { Text("↑") }
+                    TextButton(enabled = state.matches > 0L, onClick = { move(true) }) { Text("↓") }
+                }
                 if (query.isNotEmpty()) {
                     // Above Int.MAX_VALUE only the final two digits affect Russian plurals.
                     val quantity = if (state.matches <= Int.MAX_VALUE) state.matches.toInt()
                         else (100 + state.matches % 100).toInt()
-                    Text(pluralStringResource(R.plurals.match_count, quantity, state.matches))
+                    Text(pluralStringResource(R.plurals.match_count, quantity, state.matches),
+                        Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
+                LaunchedEffect(Unit) { searchFocus.requestFocus() }
             }
             if (state.busy || state.searching) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (state.busy) {

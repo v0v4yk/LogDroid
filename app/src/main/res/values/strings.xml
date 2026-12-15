@@ -23,7 +23,8 @@
     <string name="error_file_unavailable">The file is unavailable</string>
     <string name="error_archive_size">The archive exceeds the cache limit</string>
     <string name="error_archive_entries">The ZIP archive has too many entries</string>
-    <string name="error_archive_no_logs">The archive contains no .log or .txt files</string>
+    <string name="error_archive_no_logs">The archive contains no .log, .txt, or .log4j files</string>
+    <string name="error_log_xml_invalid">The Log4j XML log is damaged or unsupported</string>
     <string name="error_archive_duplicates">Log filenames are duplicated in the ZIP archive</string>
     <string name="error_archive_entry_unavailable">The archive entry is unavailable</string>
     <string name="error_zip_invalid">The ZIP archive is damaged</string>

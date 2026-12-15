@@ -23,7 +23,8 @@
     <string name="error_file_unavailable">Файл недоступен</string>
     <string name="error_archive_size">Архив превышает лимит кэша</string>
     <string name="error_archive_entries">Слишком много элементов в ZIP</string>
-    <string name="error_archive_no_logs">В архиве нет файлов .log или .txt</string>
+    <string name="error_archive_no_logs">В архиве нет файлов .log, .txt или .log4j</string>
+    <string name="error_log_xml_invalid">XML-лог Log4j повреждён или имеет неподдерживаемый формат</string>
     <string name="error_archive_duplicates">В ZIP повторяются имена логов</string>
     <string name="error_archive_entry_unavailable">Элемент архива недоступен</string>
     <string name="error_zip_invalid">ZIP повреждён</string>

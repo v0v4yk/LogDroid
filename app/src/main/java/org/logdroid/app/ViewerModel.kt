@@ -137,7 +137,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                 val entries = ZipFile(copy).use { zip ->
                     checkLog(zip.size() <= 20_000, R.string.error_archive_entries)
                     zip.entries().asSequence().filter { !it.isDirectory &&
-                        (it.name.endsWith(".log", true) || it.name.endsWith(".txt", true)) }
+                        isLogArchiveEntry(it.name) }
                         .map { it.name }.toList()
                 }
                 checkLog(entries.isNotEmpty(), R.string.error_archive_no_logs)

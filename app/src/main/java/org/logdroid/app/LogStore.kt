@@ -28,7 +28,7 @@ data class Event(
 
 @Dao
 interface Events {
-    @Insert suspend fun insert(events: List<Event>)
+    @Insert fun insert(events: List<Event>)
     @Query("SELECT * FROM Event ORDER BY id") fun pages(): PagingSource<Int, Event>
     @Query("SELECT * FROM Event WHERE id > :after ORDER BY id LIMIT 256")
     suspend fun batch(after: Long): List<Event>
@@ -77,6 +77,7 @@ internal object PatternLayoutParser {
 internal const val GIB = 1024L * 1024 * 1024
 internal const val MAX_BYTES = 3 * GIB
 internal const val RESERVE = GIB / 8
+internal const val MAX_EVENTS = 12_000_000L
 
 internal fun checkSpace(directory: File) {
     checkLog(directory.usableSpace > RESERVE, R.string.error_no_space)
@@ -85,7 +86,19 @@ internal fun checkSpace(directory: File) {
 internal suspend fun indexLog(
     source: InputStream,
     target: File,
-    insert: suspend (List<Event>) -> Unit,
+    insert: (List<Event>) -> Unit,
+    progress: (Long) -> Unit
+): Long {
+    val input = source.buffered(64 * 1024)
+    val xml = detectLog4jXml(input)
+    return if (xml == null) indexTextLog(input, target, insert, progress)
+    else indexLog4jXml(input, xml, target, insert, progress)
+}
+
+private suspend fun indexTextLog(
+    source: InputStream,
+    target: File,
+    insert: (List<Event>) -> Unit,
     progress: (Long) -> Unit
 ): Long {
     val context = currentCoroutineContext()
@@ -111,7 +124,7 @@ internal suspend fun indexLog(
         if (structured == null && text.isNotBlank()) structured = header != null
         if (header != null && structured == true || structured != true || open == null) {
             finish(lineStart)
-            checkLog(nextId <= 12_000_000L, R.string.error_entry_limit)
+            checkLog(nextId <= MAX_EVENTS, R.string.error_entry_limit)
             val fields = header.takeIf { structured == true }
             val messageOffset = fields?.let { text.take(it.messageIndex).toByteArray().size } ?: 0
             open = Event(nextId++, lineStart, 0, lineStart + messageOffset,
