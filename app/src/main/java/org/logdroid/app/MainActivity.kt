@@ -206,12 +206,12 @@ Viewer(viewer, scrollbar, indicator, showSettings, ::finish) {
 }
 
 private val severityColors = mapOf(
-    "TRACE" to Color(0xFFCED8E8), "DEBUG" to Color(0xFFA3D3FF),
+    "TRACE" to Color(0xFFD0D0D0), "DEBUG" to Color(0xFF6CB1FF),
     "INFO" to Color(0xFFA1F3C0), "WARN" to Color(0xFFFFDA74),
     "ERROR" to Color(0xFFFFA0A7), "FATAL" to Color(0xFFE6BDFF)
 )
 private val lightSeverityColors = mapOf(
-    "TRACE" to Color(0xFF344259), "DEBUG" to Color(0xFF004D83),
+    "TRACE" to Color(0xFF626262), "DEBUG" to Color(0xFF0056B8),
     "INFO" to Color(0xFF005235), "WARN" to Color(0xFF664500),
     "ERROR" to Color(0xFF8C0922), "FATAL" to Color(0xFF652384)
 )
@@ -625,7 +625,7 @@ private fun EventRow(
         .semantics { onLongClick { toggleSelection(); true } }
         .clickable { if (selectOnClick) toggleSelection() else expanded = !expanded }
         .drawBehind {
-            if (bar && hasHeader) drawRect(color, size = Size(4.dp.toPx(), size.height))
+            if (bar && hasHeader) drawRect(color, size = Size(6.dp.toPx(), size.height))
         }
         .padding(12.dp)) {
         if (hasHeader) {
