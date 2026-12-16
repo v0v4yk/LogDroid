@@ -572,6 +572,12 @@ private fun highlight(text: String, query: String, active: IntRange? = null, sty
 @Composable
 private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Unit, apply: (Filters) -> Unit) {
     var draft by remember { mutableStateOf(current) }
+    var exclusionInput by remember { mutableStateOf("") }
+    fun withPendingExclusion(): Filters {
+        if (exclusionInput.isBlank()) return draft
+        return draft.copy(messageExclusions = draft.messageExclusions + (exclusionInput to true))
+    }
+
     var loggerSearch by remember { mutableStateOf("") }
     var showLevels by remember { mutableStateOf(false) }
     val loggers by produceState(emptyList()) { value = model.loggers() }
@@ -583,14 +589,32 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
         Column(Modifier.fillMaxWidth().heightIn(max = 580.dp).padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { apply(Filters()) }) { Text(stringResource(R.string.reset)) }
-                Button(onClick = { apply(draft) }) { Text(stringResource(R.string.apply)) }
+                Button(onClick = { apply(withPendingExclusion()) }) { Text(stringResource(R.string.apply)) }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             item {
                 OutlinedTextField(draft.contains, { draft = draft.copy(contains = it.take(4096)) },
                     label = { Text(stringResource(R.string.contains)) }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(draft.excludes, { draft = draft.copy(excludes = it.take(4096)) },
-                    label = { Text(stringResource(R.string.exclude)) }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(exclusionInput, { exclusionInput = it.take(4096) },
+                        label = { Text(stringResource(R.string.exclude)) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(enabled = exclusionInput.isNotBlank(), onClick = {
+                        draft = withPendingExclusion()
+                        exclusionInput = ""
+                    }) { Text(stringResource(R.string.add_exclusion)) }
+                }
+            }
+            items(draft.messageExclusions.keys.toList(), key = { "exclusion:$it" }) { text ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = draft.messageExclusions[text] == true, onCheckedChange = { enabled ->
+                        draft = draft.copy(messageExclusions = draft.messageExclusions + (text to enabled))
+                    })
+                    Text(text, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        draft = draft.copy(messageExclusions = draft.messageExclusions - text)
+                    }) { Text(stringResource(R.string.remove_exclusion)) }
+                }
             }
             item {
                 val minimum = severityColors.keys.firstOrNull { it in draft.levels }

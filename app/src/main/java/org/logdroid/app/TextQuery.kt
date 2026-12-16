@@ -7,13 +7,14 @@ import kotlinx.coroutines.ensureActive
 
 data class Filters(
     val contains: String = "",
-    val excludes: String = "",
+    val messageExclusions: Map<String, Boolean> = emptyMap(),
     val levels: Set<String> = emptySet(),
     val included: Set<String> = emptySet(),
     val excluded: Set<String> = emptySet(),
     val excludedLevels: Set<String> = emptySet()
 ) {
-    val count get() = listOf(contains.isNotEmpty(), excludes.isNotEmpty(), levels.isNotEmpty(),
+    internal val activeMessageExclusions = messageExclusions.filter { (text, enabled) -> enabled && text.isNotEmpty() }
+    val count get() = listOf(contains.isNotEmpty(), activeMessageExclusions.isNotEmpty(), levels.isNotEmpty(),
         included.isNotEmpty(), excluded.isNotEmpty(), excludedLevels.isNotEmpty()).count { it }
 
     fun accepts(event: Event) = event.level !in excludedLevels && (levels.isEmpty() || event.level in levels) &&
@@ -53,7 +54,6 @@ internal class Substring(pattern: String, private val countAll: Boolean = false)
     var occurrences = 0L
         private set
     val found get() = needle.isEmpty() || occurrences > 0
-    val finished get() = found && !countAll
 
     init {
         var common = 0
@@ -64,8 +64,13 @@ internal class Substring(pattern: String, private val countAll: Boolean = false)
         }
     }
 
+    fun reset() {
+        length = 0
+        occurrences = 0
+    }
+
     fun accept(value: Char) {
-        if (finished || needle.isEmpty()) return
+        if (needle.isEmpty() || found && !countAll) return
         val symbol = fold(value)
         while (length > 0 && needle[length] != symbol) length = prefix[length - 1]
         if (needle[length] == symbol) length++
@@ -80,28 +85,63 @@ internal class Substring(pattern: String, private val countAll: Boolean = false)
 
 internal suspend fun inspect(input: RandomAccessFile, event: Event, filters: Filters, query: String): Long? {
     if (!filters.accepts(event)) return null
-    if (query.isEmpty() && filters.contains.isEmpty() && filters.excludes.isEmpty()) return 0
-    val has = Substring(filters.contains)
-    val excludes = Substring(filters.excludes)
-    val search = Substring(query, countAll = true)
-    val end = Math.addExact(event.offset, event.length)
-    require(event.messageOffset in event.offset..end && end <= input.length())
-    // Search includes the original header; message filters start at messageOffset.
-    suspend fun scan(start: Long, needles: List<Substring>) {
-        if (needles.all { it.finished }) return
-        val reader = reader(input, start, end)
-        val buffer = CharArray(4096)
-        while (!needles.all { it.finished }) {
+    return EventTextMatcher(filters, query).inspect(input, event)
+}
+
+internal class EventTextMatcher(filters: Filters, private val query: String) {
+    private val has = Substring(filters.contains)
+    private val excludes = filters.activeMessageExclusions.keys.map { Substring(it) }.toTypedArray()
+    private val search = Substring(query, countAll = true)
+    private val needsMessage = filters.contains.isNotEmpty() || excludes.isNotEmpty()
+    val needsText = query.isNotEmpty() || needsMessage
+    private val buffer = CharArray(4096)
+
+    suspend fun inspect(input: RandomAccessFile, event: Event): Long? {
+        if (!needsText) return 0
+        has.reset()
+        search.reset()
+        for (exclude in excludes) exclude.reset()
+        val end = Math.addExact(event.offset, event.length)
+        require(event.messageOffset in event.offset..end && end <= input.length())
+
+        val hasHeader = needsMessage && query.isNotEmpty() && event.offset < event.messageOffset
+        // A malformed source header can leave the indexed boundary inside a UTF-8 character.
+        // Preserve whole-event decoding for search in that case.
+        val searchSeparately = hasHeader && scanSearch(input, event.offset, event.messageOffset) == '\uFFFD'
+        if (searchSeparately) search.reset()
+
+        val message = reader(input, if (needsMessage) event.messageOffset else event.offset, end)
+        val searchMessage = query.isNotEmpty() && !searchSeparately
+        while (searchMessage || !has.found || excludes.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
-            val count = reader.read(buffer)
+            val count = message.read(buffer)
             if (count < 0) break
-            for (i in 0 until count) needles.forEach { it.accept(buffer[i]) }
+            for (i in 0 until count) {
+                val symbol = buffer[i]
+                for (exclude in excludes) {
+                    exclude.accept(symbol)
+                    if (exclude.found) return null
+                }
+                has.accept(symbol)
+                if (searchMessage) search.accept(symbol)
+            }
+        }
+        if (!has.found) return null
+        if (searchSeparately) scanSearch(input, event.offset, end)
+        return search.occurrences
+    }
+
+    private suspend fun scanSearch(input: RandomAccessFile, start: Long, end: Long): Char? {
+        val text = reader(input, start, end)
+        var last: Char? = null
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = text.read(buffer)
+            if (count < 0) return last
+            for (i in 0 until count) search.accept(buffer[i])
+            if (count > 0) last = buffer[count - 1]
         }
     }
-    scan(event.messageOffset, if (filters.excludes.isEmpty()) listOf(has) else listOf(has, excludes))
-    if (!has.found || filters.excludes.isNotEmpty() && excludes.found) return null
-    if (query.isNotEmpty()) scan(event.offset, listOf(search))
-    return search.occurrences
 }
 
 internal data class TextWindow(

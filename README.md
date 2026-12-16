@@ -16,7 +16,7 @@ Local builds require JDK 17 and Android SDK 35. Set the SDK path through `ANDROI
 
 - Windows — `gradlew.bat testDebugUnitTest lintDebug assembleDebug`
 - Linux and macOS — `bash gradlew testDebugUnitTest lintDebug assembleDebug`
-- Debug APK — `app/build/outputs/apk/debug/app-debug.apk`
+- Debug APK — `app/build/outputs/apk/debug/LogDroid-<version>-debug.apk`
 
 ## Log formats
 

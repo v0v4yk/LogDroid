@@ -396,8 +396,12 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         scanner?.cancel()
         matchGeneration = null
         if (pages.value.session != session) publishUnfiltered(dao, session, null)
-        val changeRows = newFilters != appliedFilters
-        if (!changeRows) pendingAnchor = null
+        val changeRows = newFilters.activeMessageExclusions != appliedFilters.activeMessageExclusions ||
+            newFilters.copy(messageExclusions = emptyMap()) != appliedFilters.copy(messageExclusions = emptyMap())
+        if (!changeRows) {
+            appliedFilters = newFilters
+            pendingAnchor = null
+        }
         if (!changeRows && value.isEmpty()) {
             mutableState.update { it.copy(searching = false) }
             return
@@ -477,7 +481,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
             var last = 0L
             var visible = 0
             var matches = 0L
-            val needsText = value.isNotEmpty() || filters.contains.isNotEmpty() || filters.excludes.isNotEmpty()
+            val matcher = EventTextMatcher(filters, value)
             var input: RandomAccessFile? = null
             try {
                 while (true) {
@@ -489,11 +493,10 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                         delay(120)
                         continue
                     }
-                    val reader = if (needsText) input ?: RandomAccessFile(file, "r").also { input = it } else null
+                    val reader = if (matcher.needsText) input ?: RandomAccessFile(file, "r").also { input = it } else null
                     val rows = events.mapNotNull { event ->
-                        val occurrences = if (reader == null) {
-                            if (filters.accepts(event)) 0L else null
-                        } else inspect(reader, event, filters, value)
+                        if (!filters.accepts(event)) return@mapNotNull null
+                        val occurrences = if (reader == null) 0L else matcher.inspect(reader, event)
                         if (occurrences == null) return@mapNotNull null
                         val position = visible++
                         matches += occurrences

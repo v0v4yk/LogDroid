@@ -25,6 +25,8 @@
     <string name="close">Close</string>
     <string name="contains">Contains</string>
     <string name="exclude">Exclude</string>
+    <string name="add_exclusion">Add</string>
+    <string name="remove_exclusion">Remove</string>
     <string name="logger_name">Logger name</string>
     <string name="include">Include</string>
     <string name="reset">Reset</string>

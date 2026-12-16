@@ -37,6 +37,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: bash gradlew assembleRelease
       - name: Sign and verify APK
+        id: sign
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -50,20 +51,26 @@ jobs:
           trap 'rm -f -- "$keyfile"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keyfile"
           signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
-          "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out LogDroid.apk app/build/outputs/apk/release/app-release-unsigned.apk
-          "$signer" verify --verbose LogDroid.apk
-          sha256sum LogDroid.apk > LogDroid.apk.sha256
+          release_dir=app/build/outputs/apk/release
+          unsigned="$(jq -er '.elements | select(length == 1) | .[0].outputFile' "$release_dir/output-metadata.json")"
+          [[ "$unsigned" == LogDroid-*-unsigned.apk ]]
+          apk="${unsigned%-unsigned.apk}.apk"
+          "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$release_dir/$unsigned"
+          "$signer" verify --verbose "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          APK: ${{ steps.sign.outputs.apk }}
         run: |
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
             if [ "$draft" != false ]; then
               echo "The existing release is a draft. Publish it explicitly before uploading release assets."
               exit 1
             fi
-            gh release upload "$GITHUB_REF_NAME" LogDroid.apk LogDroid.apk.sha256
+            gh release upload "$GITHUB_REF_NAME" "$APK" "$APK.sha256"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes LogDroid.apk LogDroid.apk.sha256
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$APK" "$APK.sha256"
           fi
 

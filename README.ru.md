@@ -16,7 +16,7 @@
 
 - Windows — `gradlew.bat testDebugUnitTest lintDebug assembleDebug`
 - Linux и macOS — `bash gradlew testDebugUnitTest lintDebug assembleDebug`
-- Debug APK — `app/build/outputs/apk/debug/app-debug.apk`
+- Debug APK — `app/build/outputs/apk/debug/LogDroid-<version>-debug.apk`
 
 ## Форматы
 

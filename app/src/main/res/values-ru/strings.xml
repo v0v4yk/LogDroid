@@ -26,6 +26,8 @@
     <string name="close">Закрыть</string>
     <string name="contains">Содержит</string>
     <string name="exclude">Исключить</string>
+    <string name="add_exclusion">Добавить</string>
+    <string name="remove_exclusion">Удалить</string>
     <string name="logger_name">Имя логгера</string>
     <string name="include">Включить</string>
     <string name="reset">Сбросить</string>

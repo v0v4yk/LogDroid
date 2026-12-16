@@ -1,3 +1,5 @@
+import com.android.build.api.variant.impl.VariantOutputImpl
+
 plugins {
     id("com.android.application") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.0.21"
@@ -18,6 +20,18 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            // AGP 8.7 exposes the APK filename on the implementation.
+            val apk = output as VariantOutputImpl
+            apk.outputFileName.set(output.versionName.map { version ->
+                val suffix = if (variant.buildType == "release") "-unsigned" else "-${variant.name}"
+                "LogDroid-$version$suffix.apk"
+            })
+        }
     }
 }
 kotlin { jvmToolchain(17) }
