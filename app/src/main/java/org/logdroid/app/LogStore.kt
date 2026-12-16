@@ -11,7 +11,6 @@ import androidx.room.RawQuery
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -126,7 +125,8 @@ private suspend fun indexTextLog(
 ): Long {
     val context = currentCoroutineContext()
     val buffer = ByteArray(64 * 1024)
-    val prefix = ByteArrayOutputStream(4096)
+    val prefix = ByteArray(4096)
+    var prefixSize = 0
     val pending = ArrayList<Event>(128)
     var position = 0L
     var lineStart = 0L
@@ -141,18 +141,25 @@ private suspend fun indexTextLog(
     }
 
     fun line(end: Long) {
-        val text = prefix.toString(Charsets.UTF_8.name())
-        prefix.reset()
+        val bomSize = if (lineStart == 0L && prefixSize >= 3 &&
+            prefix[0] == 0xEF.toByte() && prefix[1] == 0xBB.toByte() && prefix[2] == 0xBF.toByte()) 3 else 0
+        val text = String(prefix, bomSize, prefixSize - bomSize, Charsets.UTF_8)
         val header = PatternLayoutParser.parse(text)
         if (structured == null && text.isNotBlank()) structured = header != null
         if (header != null && structured == true || structured != true || open == null) {
             finish(lineStart)
             checkLog(nextId <= MAX_EVENTS, R.string.error_entry_limit)
             val fields = header.takeIf { structured == true }
-            val messageOffset = fields?.let { text.take(it.messageIndex).toByteArray().size } ?: 0
+            val encodedHeader = fields?.let { text.take(it.messageIndex).toByteArray(Charsets.UTF_8) }
+            // Replacement characters in malformed headers can change the byte length after decoding.
+            val messageOffset = if (encodedHeader != null && bomSize + encodedHeader.size <= prefixSize &&
+                encodedHeader.indices.all { prefix[bomSize + it] == encodedHeader[it] }) {
+                bomSize + encodedHeader.size
+            } else 0
             open = Event(nextId++, lineStart, 0, lineStart + messageOffset,
                 fields?.time.orEmpty(), fields?.level.orEmpty(), fields?.logger.orEmpty())
         }
+        prefixSize = 0
         lineStart = end
     }
 
@@ -167,7 +174,7 @@ private suspend fun indexTextLog(
             for (index in 0 until size) {
                 val value = buffer[index].toInt() and 255
                 if (value == 10) line(position + index + 1)
-                else if (prefix.size() < 4096) prefix.write(value)
+                else if (prefixSize < prefix.size) prefix[prefixSize++] = buffer[index]
             }
             position += size
             progress(position)

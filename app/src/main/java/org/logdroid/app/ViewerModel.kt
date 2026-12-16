@@ -340,7 +340,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         appliedFilters = Filters()
         matchGeneration = null
         pendingAnchor = null
-        mutableState.update { it.copy(revision = it.revision + 1, hit = null, totalCount = 0) }
+        mutableState.update { it.copy(session = "", revision = it.revision + 1, hit = null, totalCount = 0) }
         scanner?.cancelAndJoin()
         counter?.cancelAndJoin()
         selectionLock.withLock { db?.close() }
@@ -358,6 +358,11 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
             database = db
             content = file
             mutableState.update { it.copy(session = directory.name) }
+            counter = viewModelScope.launch {
+                db.events().count().collect { count ->
+                    mutableState.update { if (it.session == directory.name) it.copy(totalCount = count) else it }
+                }
+            }
             updateQuery(query, filters)
         }
         val dao = db.events()
@@ -407,6 +412,11 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSearch(value: String) = updateQuery(value, filters)
 
+    fun applyFilters(session: String, newFilters: Filters, anchor: ViewportAnchor?) {
+        if (state.value.session != session || (session.isNotEmpty() && content?.parentFile?.name != session)) return
+        updateQuery(query, newFilters, anchor)
+    }
+
     fun updateQuery(value: String, newFilters: Filters, anchor: ViewportAnchor? = null) {
         if (newFilters != filters || anchor != null) pendingAnchor = anchor
         query = value
@@ -419,14 +429,8 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         val session = file.parentFile?.name ?: return
         scanner?.cancel()
         matchGeneration = null
-        if (pages.value.session != session) {
-            publishUnfiltered(dao, session, null)
-            counter = viewModelScope.launch {
-                dao.count().collect { count ->
-                    mutableState.update { if (it.session == session) it.copy(totalCount = count) else it }
-                }
-            }
-        }
+        // A new session with active filters has no rows until its filtered page is ready.
+        if (pages.value.session != session && newFilters.count == 0) publishUnfiltered(dao, session, null)
         val changeRows = newFilters.activeMessageExclusions != appliedFilters.activeMessageExclusions ||
             newFilters.copy(messageExclusions = emptyMap()) != appliedFilters.copy(messageExclusions = emptyMap())
         if (!changeRows) {
@@ -583,7 +587,22 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun loggers() = database?.events()?.loggers().orEmpty()
+    fun observeLoggers(session: String): Flow<List<String>> = flow {
+        val db = database ?: return@flow
+        while (database === db && state.value.session == session) {
+            val before = state.value
+            val loggers = db.events().loggers()
+            if (database !== db) break
+            emit(loggers)
+            if (!before.busy) break
+
+            // DISTINCT scans the events table. Refresh after visible import progress, not every batch.
+            delay(750)
+            state.first { it.session != session || !it.busy || it.totalCount != before.totalCount }
+        }
+    }.catch { error ->
+        if (state.value.session == session && content?.parentFile?.name == session) throw error
+    }.distinctUntilChanged()
 
     internal suspend fun copyText(events: Collection<Event>, session: String): String? {
         val file = content?.takeIf { it.parentFile?.name == session } ?: throw java.io.IOException()

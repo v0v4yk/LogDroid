@@ -19,17 +19,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.LocaleList
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onLongClick
@@ -243,16 +234,15 @@ private fun Viewer(
         rememberLazyListState(initialAnchor?.position ?: 0, initialAnchor?.offset ?: 0)
     }
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
     var query by remember { mutableStateOf(model.query) }
     var searchOpen by rememberSaveable { mutableStateOf(model.query.isNotEmpty()) }
     val searchFocus = remember { FocusRequester() }
     val filters by model.activeFilters.collectAsStateWithLifecycle()
-    var showFilters by remember { mutableStateOf(false) }
+    var showFilters by remember(session) { mutableStateOf(false) }
     var showArchive by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
-    var selected by remember(session, presentedPage) { mutableStateOf(emptyMap<Long, Event>()) }
+    val selected = remember(session, presentedPage) { mutableStateMapOf<Long, Event>() }
     var copying by remember(state.session, pages.session) { mutableStateOf(false) }
     val pageCount = if (pages.session == session) snapshot.size else 0
     val currentPageCount = if (presentedPage === pages) pageCount else 0
@@ -266,7 +256,7 @@ private fun Viewer(
     }
 
     fun toggleSelection(event: Event) {
-        selected = if (event.id in selected) selected - event.id else selected + (event.id to event)
+        if (event.id in selected) selected.remove(event.id) else selected[event.id] = event
     }
 
     fun copySelection() {
@@ -303,7 +293,7 @@ private fun Viewer(
 
     BackHandler {
         when {
-            selected.isNotEmpty() -> selected = emptyMap()
+            selected.isNotEmpty() -> selected.clear()
             searchOpen -> closeSearch()
             session.isNotEmpty() || state.busy || state.error != null || state.entries.isNotEmpty() ||
                 !state.name.isNullOrEmpty() -> {
@@ -331,89 +321,15 @@ private fun Viewer(
         }
     }
 
-    var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var listBounds by remember { mutableStateOf(Rect.Zero) }
-    var dragPosition by remember(listState) { mutableStateOf<Offset?>(null) }
-    var range by remember(listState) { mutableStateOf<DragSelection?>(null) }
-
-    fun rowAt(position: Offset): Int? {
-        val y = position.y.coerceIn(listBounds.top, (listBounds.bottom - 1f).coerceAtLeast(listBounds.top)) -
-            listBounds.top
-        return listState.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
-    }
-
-    fun extendSelection(position: Offset): Boolean {
-        val active = range ?: return false
-        val target = rowAt(position) ?: return false
-        if (model.pages.value !== active.page) return false
-        val current = entries.itemSnapshotList
-        val previous = active.endpoint
-        val reached = active.extend(target) { index ->
-            current.getOrNull(index)?.takeIf { it.page === active.page }?.event
-        }
-        if (previous != active.endpoint) selected = active.selection()
-        return reached
-    }
-
-    LaunchedEffect(listState, range) {
-        if (range == null) return@LaunchedEffect
-        val edge = with(density) { 56.dp.toPx() }
-        val maximum = with(density) { 20.dp.toPx() }
-        while (true) {
-            withFrameNanos { }
-            if (model.pages.value !== range?.page) break
-            val finger = dragPosition ?: continue
-            if (!extendSelection(finger)) continue
-            val top = ((listBounds.top + edge - finger.y) / edge).coerceIn(0f, 1f)
-            val bottom = ((finger.y - listBounds.bottom + edge) / edge).coerceIn(0f, 1f)
-            val velocity = (bottom - top) * maximum
-            if (velocity != 0f) listState.scrollBy(velocity)
-        }
-    }
-
+    val viewport = remember { LogDragViewport() }
     val accessibility = if (covered) Modifier.clearAndSetSemantics {} else Modifier
-    Box(Modifier.fillMaxSize().then(accessibility).onGloballyPositioned { rootCoordinates = it }
-        .pointerInput(listState, presentedPage, covered) {
-            if (covered) return@pointerInput
-            val page = presentedPage ?: return@pointerInput
-            awaitEachGesture {
-                // Start waiting after the row's clickable has consumed the initial down in Main.
-                // Otherwise the long-press detector sees that same down as a cancellation.
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                val root = rootCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
-                if (!listBounds.contains(root.localToRoot(down.position))) return@awaitEachGesture
-                val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                val position = root.localToRoot(held.position)
-                val anchor = rowAt(position) ?: return@awaitEachGesture
-                val event = entries.itemSnapshotList.getOrNull(anchor)
-                    ?.takeIf { it.page === page && model.pages.value === page }?.event ?: return@awaitEachGesture
-                val initial = selected
-                val activated = DragSelection(page, anchor, event, initial)
-                range = activated
-                selected = activated.selection()
-                held.consume()
-                try {
-                    while (true) {
-                        val change = awaitPointerEvent(PointerEventPass.Initial).changes
-                            .firstOrNull { it.id == held.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
-                        }
-                        if (change.isConsumed) break
-                        val finger = root.localToRoot(change.position)
-                        if (dragPosition != null || finger != position) {
-                            dragPosition = finger
-                            extendSelection(finger)
-                        }
-                        change.consume()
-                    }
-                } finally {
-                    dragPosition = null
-                    range = null
-                }
-            }
-        }) {
+    Box(Modifier.fillMaxSize().then(accessibility).logDragGesture(
+        viewport, listState, presentedPage, enabled = !covered, selected = selected,
+        isCurrentPage = { expected -> model.pages.value === expected },
+        eventAt = { expected, index ->
+            entries.itemSnapshotList.getOrNull(index)?.takeIf { it.page === expected }?.event
+        }
+    )) {
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             TopAppBar(
                 navigationIcon = {
@@ -457,7 +373,7 @@ private fun Viewer(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
-onValueChange = { query = it.take(4096); model.updateSearch(query) },
+                        onValueChange = { query = it.take(4096); model.updateSearch(query) },
                         label = { Text(stringResource(R.string.search)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).focusRequester(searchFocus)
@@ -486,21 +402,21 @@ onValueChange = { query = it.take(4096); model.updateSearch(query) },
             }
             if (selected.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { selected = emptyMap() }) {
+                    TextButton(onClick = { selected.clear() }) {
                         Text(stringResource(R.string.selected_count, selected.size))
                     }
                     TextButton(enabled = !copying, onClick = ::copySelection) { Text(stringResource(R.string.copy)) }
                     TextButton(enabled = selected.values.any { it.logger.isNotEmpty() }, onClick = {
                         val names = selected.values.map { it.logger }.filter { it.isNotEmpty() }.toSet()
                         val updated = filters.copy(included = filters.included - names, excluded = filters.excluded + names)
-                        selected = emptyMap()
-                        model.updateQuery(query, updated, scrollAnchor())
+                        selected.clear()
+                        model.applyFilters(session, updated, scrollAnchor())
                     }) { Text(stringResource(R.string.exclude_loggers)) }
                 }
             }
             Box(Modifier.weight(1f)) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
-                    .onGloballyPositioned { listBounds = it.boundsInRoot() }) {
+                    .onGloballyPositioned(viewport::update)) {
                     items(pageCount, key = { index ->
                         snapshot.getOrNull(index)?.event?.id?.let { "$session:$it" } ?: "placeholder:$index"
                     }) { index ->
@@ -542,8 +458,8 @@ onValueChange = { query = it.take(4096); model.updateSearch(query) },
         )
     }
     if (showFilters) {
-        FilterSheet(model, filters, dismiss = { showFilters = false }) {
-            model.updateQuery(query, it, scrollAnchor())
+        FilterSheet(model, session, filters, dismiss = { showFilters = false }) {
+            model.applyFilters(session, it, scrollAnchor())
             showFilters = false
         }
     }
@@ -740,7 +656,9 @@ private fun highlight(text: String, query: String, active: IntRange? = null, sty
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Unit, apply: (Filters) -> Unit) {
+private fun FilterSheet(
+    model: ViewerModel, session: String, current: Filters, dismiss: () -> Unit, apply: (Filters) -> Unit
+) {
     var draft by remember { mutableStateOf(current) }
     var exclusionInput by remember { mutableStateOf("") }
     var profiles by remember { mutableStateOf(model.preferences.profiles()) }
@@ -754,7 +672,8 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
 
     var loggerSearch by remember { mutableStateOf("") }
     var showLevels by remember { mutableStateOf(false) }
-    val loggers by produceState(emptyList()) { value = model.loggers() }
+    val loggerFlow = remember(model, session) { model.observeLoggers(session) }
+    val loggers by loggerFlow.collectAsStateWithLifecycle(emptyList())
     val loggerNames = remember(loggers, draft.included, draft.excluded, loggerSearch) {
         (loggers + draft.included + draft.excluded).distinct().filter { it.contains(loggerSearch, true) }
             .sortedWith(compareBy<String> { it !in draft.included && it !in draft.excluded }.thenBy { it })

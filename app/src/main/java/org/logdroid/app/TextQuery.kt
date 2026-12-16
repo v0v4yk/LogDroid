@@ -29,7 +29,7 @@ internal suspend fun clipboardText(input: RandomAccessFile, events: Collection<E
     for (event in events.sortedBy { it.id }) {
         currentCoroutineContext().ensureActive()
         if (result.isNotEmpty() && result.last() != '\n') result.append('\n')
-        if (event.time.isNotEmpty()) result.append(event.time).append(": ")
+        if (event.time.isNotEmpty() && event.messageOffset > event.offset) result.append(event.time).append(": ")
         val end = Math.addExact(event.offset, event.length)
         require(event.messageOffset in event.offset..end && end <= input.length())
         val message = reader(input, event.messageOffset, end)

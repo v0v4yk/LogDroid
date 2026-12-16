@@ -87,7 +87,7 @@ class ParsingTest {
         }
     }
 
-    @Test fun searchesWholeEventWhenMalformedHeaderShiftsMessageOffsetIntoUtf8Character() = runBlocking {
+    @Test fun malformedHeaderKeepsWholeEventAvailableToPreviewSearchAndCopy() = runBlocking {
         val source = "2026-01-01 10:11:12,000 INFO example.".toByteArray() + byteArrayOf(0xFF.toByte()) +
             " - Xé KEEP\r\n".toByteArray()
         val file = folder.newFile()
@@ -95,11 +95,44 @@ class ParsingTest {
         indexLog(source.inputStream(), file, { events.addAll(it) }, {})
         val event = events.single()
 
+        assertEquals(event.offset, event.messageOffset)
+        assertTrue(preview(file, event).text.endsWith("Xé KEEP"))
         RandomAccessFile(file, "r").use { input ->
-            input.seek(event.messageOffset)
-            assertEquals(0xA9, input.read())
             assertEquals(1L, inspect(input, event, Filters(contains = "KEEP"), "é"))
+            assertEquals(source.toString(Charsets.UTF_8).trimEnd(), clipboardText(input, events)!!.trimEnd())
         }
+    }
+
+    @Test fun malformedHeaderWithEmptyMessageStaysWithinEvent() = runBlocking {
+        val source = "2026-01-01 10:11:12,000 INFO example.".toByteArray() + byteArrayOf(0xFF.toByte()) +
+            " - \n".toByteArray()
+        val file = folder.newFile()
+        val events = mutableListOf<Event>()
+        indexLog(source.inputStream(), file, { events.addAll(it) }, {})
+        val event = events.single()
+
+        assertEquals("INFO", event.level)
+        assertEquals(event.offset, event.messageOffset)
+        assertTrue(preview(file, event).text.contains("example.\uFFFD"))
+        RandomAccessFile(file, "r").use { input ->
+            assertEquals(1L, inspect(input, event, Filters(), "example"))
+            assertEquals(source.toString(Charsets.UTF_8).trimEnd(), clipboardText(input, events)!!.trimEnd())
+        }
+    }
+
+    @Test fun bomPreservesStructuredRowsAndExactMessageOffset() = runBlocking {
+        val prefix = "\uFEFF2026-01-01 10:11:12,000 ERROR example.Ж - "
+        val source = prefix + "Ошибка\n    at example.Worker.run()\n" +
+            "2026-01-01 10:11:13,000 INFO example.Worker - Ready\n"
+        val file = folder.newFile()
+        val events = mutableListOf<Event>()
+        indexLog(source.byteInputStream(), file, { events.addAll(it) }, {})
+
+        assertEquals(listOf("ERROR", "INFO"), events.map(Event::level))
+        assertEquals("example.Ж", events.first().logger)
+        assertEquals(prefix.toByteArray().size.toLong(), events.first().messageOffset)
+        assertEquals("Ошибка\n    at example.Worker.run()", preview(file, events.first()).text)
+        assertEquals("Ready", preview(file, events.last()).text)
     }
 
     @Test fun validatesZipDirectoryAndRejectsTruncation() {
