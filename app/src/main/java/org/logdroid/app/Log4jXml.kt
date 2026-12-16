@@ -6,7 +6,6 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.io.OutputStreamWriter
 import java.io.SequenceInputStream
 import java.time.Instant
 import java.time.ZoneId
@@ -70,15 +69,23 @@ private fun String.indexOfFirstFrom(start: Int): Int {
     return index
 }
 
+internal class XmlImportTiming {
+    var parseAndPublishNanos = 0L
+    var inputNanos = 0L
+    var handlerNanos = 0L
+    var cacheWriteNanos = 0L
+}
+
 internal suspend fun indexLog4jXml(
     input: InputStream,
     skipped: Int,
     target: File,
     insert: (List<Event>) -> Unit,
-    progress: (Long) -> Unit
+    progress: (Long) -> Unit,
+    timing: XmlImportTiming?
 ): Long {
     val context = currentCoroutineContext()
-    val source = XmlSource(input, context, progress)
+    val source = XmlSource(input, context, progress, timing)
     repeat(skipped) { checkLog(source.read() >= 0, R.string.error_log_xml_invalid) }
     // Log4j can emit consecutive event elements without a document root. Any source
     // DOCTYPE would be inside this root, where XML syntax forbids it.
@@ -87,20 +94,36 @@ internal suspend fun indexLog4jXml(
         source,
         ByteArrayInputStream("</$ROOT>".toByteArray())
     )))
-    target.outputStream().buffered(64 * 1024).use { output ->
+    val file = target.outputStream()
+    val sink = if (timing == null) file else object : java.io.FilterOutputStream(file) {
+        override fun write(value: Int) {
+            timing.cacheWriteNanos += kotlin.system.measureNanoTime { out.write(value) }
+        }
+
+        override fun write(buffer: ByteArray, offset: Int, length: Int) {
+            timing.cacheWriteNanos += kotlin.system.measureNanoTime { out.write(buffer, offset, length) }
+        }
+    }
+    sink.use { output ->
         val cache = XmlCache(output, target.parentFile!!)
-        val handler = Log4jHandler(context, cache, insert)
+        val handler = Log4jHandler(context, cache, insert, timing)
         val reader = SAXParserFactory.newInstance().newSAXParser().xmlReader
         reader.contentHandler = handler
         reader.errorHandler = handler
         reader.setEntityResolver { _, _ -> throw SAXException("External XML entities are disabled") }
+        val parseStarted = System.nanoTime()
+        val skippedInputNanos = timing?.inputNanos ?: 0L
         try {
             reader.parse(InputSource(document).apply { encoding = "UTF-8" })
         } catch (_: SAXException) {
             context.ensureActive()
             throw LogError(R.string.error_log_xml_invalid)
         }
-        handler.publish()
+        if (timing == null) handler.publish() else {
+            timing.handlerNanos += kotlin.system.measureNanoTime { handler.publish() }
+            timing.parseAndPublishNanos = System.nanoTime() - parseStarted
+            timing.inputNanos -= skippedInputNanos
+        }
     }
     progress(source.bytes)
     return source.bytes
@@ -109,16 +132,17 @@ internal suspend fun indexLog4jXml(
 private class XmlSource(
     input: InputStream,
     private val context: CoroutineContext,
-    private val progress: (Long) -> Unit
+    private val progress: (Long) -> Unit,
+    private val timing: XmlImportTiming?
 ) : FilterInputStream(input) {
     private val markup = XmlMarkupLimit()
     var bytes = 0L
         private set
     private var nextUpdate = PROGRESS_INTERVAL
 
-    override fun read(): Int {
+    override fun read(): Int = measureRead {
         context.ensureActive()
-        return super.read().also {
+        super.read().also {
             if (it >= 0) {
                 advance(1)
                 markup.accept(it.toByte())
@@ -126,14 +150,20 @@ private class XmlSource(
         }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = measureRead {
         context.ensureActive()
-        return super.read(buffer, offset, length).also { count ->
+        super.read(buffer, offset, length).also { count ->
             if (count > 0) {
                 advance(count)
-                for (index in offset until offset + count) markup.accept(buffer[index])
+                markup.accept(buffer, offset, count)
             }
         }
+    }
+
+    private inline fun measureRead(read: () -> Int): Int {
+        val profile = timing ?: return read()
+        val start = System.nanoTime()
+        return read().also { profile.inputNanos += System.nanoTime() - start }
     }
 
     private fun advance(count: Int) {
@@ -157,6 +187,17 @@ private class XmlMarkupLimit {
     private var quote = 0
     private var previous = 0
     private var beforePrevious = 0
+
+    fun accept(buffer: ByteArray, offset: Int, length: Int) {
+        var index = offset
+        val end = offset + length
+        while (index < end) {
+            if (section == Section.TEXT) {
+                while (index < end && buffer[index] != '<'.code.toByte()) index++
+            }
+            if (index < end) accept(buffer[index++])
+        }
+    }
 
     fun accept(byte: Byte) {
         val value = byte.toInt()
@@ -211,20 +252,13 @@ private class XmlMarkupLimit {
     private fun startsWith(value: String): Boolean = value.indices.all { prefix[it].toInt() == value[it].code }
 }
 
-// Flush the character encoder at event boundaries without flushing the file per event.
-private class XmlCache(private val output: OutputStream, private val directory: File) : OutputStream() {
-    var bytes = 0L
-        private set
+private class XmlCache(private val output: OutputStream, private val directory: File) {
+    private var bytes = 0L
     private var nextSpaceCheck = 0L
 
-    override fun write(value: Int) {
-        reserve(1)
-        output.write(value)
-    }
-
-    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+    fun write(buffer: ByteArray, length: Int) {
         reserve(length)
-        output.write(buffer, offset, length)
+        output.write(buffer, 0, length)
     }
 
     fun publish() = output.flush()
@@ -242,9 +276,10 @@ private class XmlCache(private val output: OutputStream, private val directory: 
 private class Log4jHandler(
     private val context: CoroutineContext,
     private val cache: XmlCache,
-    private val insert: (List<Event>) -> Unit
+    private val insert: (List<Event>) -> Unit,
+    private val timing: XmlImportTiming?
 ) : DefaultHandler() {
-    private val writer = OutputStreamWriter(cache, Charsets.UTF_8)
+    private val encoder = Utf8EventEncoder(cache::write)
     private val pending = ArrayList<Event>(512)
     private val timeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.ROOT)
         .withZone(ZoneId.systemDefault())
@@ -254,8 +289,9 @@ private class Log4jHandler(
     private var textDepth = 0
     private var event: Event? = null
     private var firstBatch = true
-
-    override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
+    private var lastTimestamp: String? = null
+    private var lastFormattedTime = ""
+    override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) = measureHandler {
         context.ensureActive()
         depth++
         checkLog(depth <= 64, R.string.error_log_xml_invalid)
@@ -266,27 +302,30 @@ private class Log4jHandler(
                 qName == EVENT && depth in 2..3 -> startEvent(attributes)
                 else -> throw LogError(R.string.error_log_xml_invalid)
             }
-            return
+            return@measureHandler
         }
         checkLog(qName != EVENT, R.string.error_log_xml_invalid)
         if (depth == eventDepth + 1 && (qName == "log4j:message" || qName == "log4j:throwable")) {
-            if (qName == "log4j:throwable") writer.write('\n'.code)
+            if (qName == "log4j:throwable") encoder.write('\n')
             textDepth = depth
         }
     }
 
     override fun characters(ch: CharArray, start: Int, length: Int) {
-        context.ensureActive()
-        if (textDepth != 0) writer.write(ch, start, length)
+        if (textDepth == 0) return
+        measureHandler {
+            context.ensureActive()
+            encoder.write(ch, start, length)
+        }
     }
 
-    override fun endElement(uri: String, localName: String, qName: String) {
+    override fun endElement(uri: String, localName: String, qName: String) = measureHandler {
         context.ensureActive()
         if (depth == textDepth) textDepth = 0
         if (depth == eventDepth) {
-            writer.flush()
+            encoder.finishEvent()
             val complete = checkNotNull(event)
-            pending.add(complete.copy(length = cache.bytes - complete.offset))
+            pending.add(complete.copy(length = encoder.bytes - complete.offset))
             event = null
             eventDepth = 0
             if (pending.size >= if (firstBatch) 128 else 512) publish()
@@ -297,9 +336,16 @@ private class Log4jHandler(
     override fun error(exception: org.xml.sax.SAXParseException) = throw exception
     override fun fatalError(exception: org.xml.sax.SAXParseException) = throw exception
 
+    private inline fun measureHandler(action: () -> Unit) {
+        val profile = timing
+        if (profile == null) action()
+        else profile.handlerNanos += kotlin.system.measureNanoTime(action)
+    }
+
     fun publish() {
         if (pending.isEmpty()) return
         context.ensureActive()
+        encoder.publish()
         cache.publish()
         insert(pending.toList())
         pending.clear()
@@ -313,10 +359,19 @@ private class Log4jHandler(
         val timestamp = attributes.getValue("timestamp").orEmpty()
         checkLog(logger.length <= 4096 && level.length <= 32 && timestamp.length <= 32,
             R.string.error_log_xml_invalid)
-        val time = timestamp.toLongOrNull()?.let { timeFormat.format(Instant.ofEpochMilli(it)) } ?: timestamp
-        val start = cache.bytes
-        cache.write("$time $level $logger\n".toByteArray(Charsets.UTF_8))
-        event = Event(nextId++, start, 0, cache.bytes, time, level, logger)
+        if (timestamp != lastTimestamp) {
+            lastFormattedTime = timestamp.toLongOrNull()?.let { timeFormat.format(Instant.ofEpochMilli(it)) } ?: timestamp
+            lastTimestamp = timestamp
+        }
+        val time = lastFormattedTime
+        val start = encoder.bytes
+        encoder.write(time)
+        encoder.write(' ')
+        encoder.write(level)
+        encoder.write(' ')
+        encoder.write(logger)
+        encoder.write('\n')
+        event = Event(nextId++, start, 0, encoder.bytes, time, level, logger)
         eventDepth = depth
     }
 }

@@ -18,11 +18,16 @@ class Log4jXmlTest {
         val source = xml.toByteArray()
         val file = folder.newFile()
         val events = mutableListOf<Event>()
+        val timing = XmlImportTiming()
         val read = indexLog(object : ByteArrayInputStream(source) {
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
                 super.read(buffer, offset, minOf(length, 7))
-        }, file, { events.addAll(it) }, {})
+        }, file, { events.addAll(it) }, {}, timing)
         assertEquals(source.size.toLong(), read)
+        assertTrue(timing.parseAndPublishNanos > 0)
+        assertTrue(timing.inputNanos > 0)
+        assertTrue(timing.handlerNanos > 0)
+        assertTrue(timing.cacheWriteNanos > 0)
         assertEquals(2, events.size)
         assertEquals("Demo", events[0].logger)
         assertEquals("ERROR", events[0].level)

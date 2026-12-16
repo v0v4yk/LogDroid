@@ -355,6 +355,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        val xmlTiming = XmlImportTiming()
         val size = indexLog(measuredInput, file, { rows ->
             val start = SystemClock.elapsedRealtimeNanos()
             dao.insert(rows)
@@ -363,14 +364,22 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                 first = false
                 Log.d("LogDroid", "First indexed batch: ${SystemClock.elapsedRealtime() - started} ms")
             }
-        }) { bytes ->
+        }, { bytes ->
             mutableState.update { it.copy(bytes = bytes) }
-        }
+        }, xmlTiming)
         val totalMs = SystemClock.elapsedRealtime() - started
         val readMs = readNanos / 1_000_000
         val indexMs = indexNanos / 1_000_000
         Log.d("LogDroid", "Log import: total=$totalMs ms, read/inflate=$readMs ms, " +
             "Room=$indexMs ms, decode/cache=${(totalMs - readMs - indexMs).coerceAtLeast(0)} ms")
+        if (xmlTiming.parseAndPublishNanos > 0) {
+            fun millis(nanos: Long) = nanos.coerceAtLeast(0) / 1_000_000
+            val parser = xmlTiming.parseAndPublishNanos - xmlTiming.inputNanos - xmlTiming.handlerNanos
+            val prepare = xmlTiming.handlerNanos - xmlTiming.cacheWriteNanos - indexNanos
+            Log.d("LogDroid", "XML import timing: SAX=${millis(parser)} ms, " +
+                "input+guard=${millis(xmlTiming.inputNanos)} ms, prepare+encode=${millis(prepare)} ms, " +
+                "cache writes=${millis(xmlTiming.cacheWriteNanos)} ms, Room=$indexMs ms, total=$totalMs ms")
+        }
         return size
     }
 

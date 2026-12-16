@@ -109,12 +109,13 @@ internal suspend fun indexLog(
     source: InputStream,
     target: File,
     insert: (List<Event>) -> Unit,
-    progress: (Long) -> Unit
+    progress: (Long) -> Unit,
+    timing: XmlImportTiming? = null
 ): Long {
     val input = source.buffered(64 * 1024)
     val xml = detectLog4jXml(input)
     return if (xml == null) indexTextLog(input, target, insert, progress)
-    else indexLog4jXml(input, xml, target, insert, progress)
+    else indexLog4jXml(input, xml, target, insert, progress, timing)
 }
 
 private suspend fun indexTextLog(
