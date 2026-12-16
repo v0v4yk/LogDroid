@@ -63,6 +63,8 @@ jobs:
           "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$release_dir/$unsigned"
           "$signer" verify --verbose "$apk"
           sha256sum "$apk" > "$apk.sha256"
+          # Older LogDroid versions require this asset name to offer an update.
+          cp -- "$apk" LogDroid.apk
           printf 'apk=%s\n' "$apk" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub release
         env:
@@ -74,8 +76,8 @@ jobs:
               echo "The existing release is a draft. Publish it explicitly before uploading release assets."
               exit 1
             fi
-            gh release upload "$GITHUB_REF_NAME" "$APK" "$APK.sha256"
+            gh release upload "$GITHUB_REF_NAME" "$APK" "$APK.sha256" LogDroid.apk
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$APK" "$APK.sha256"
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$APK" "$APK.sha256" LogDroid.apk
           fi
 

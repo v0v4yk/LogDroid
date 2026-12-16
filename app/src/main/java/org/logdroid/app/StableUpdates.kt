@@ -26,6 +26,13 @@ internal fun isNewerStableVersion(candidate: String, installed: String): Boolean
     return false
 }
 
+internal fun isUploadedReleaseApk(name: String, state: String): Boolean {
+    if (state != "uploaded") return false
+    if (name == "LogDroid.apk") return true
+    if (!name.startsWith("LogDroid-") || !name.endsWith(".apk")) return false
+    return stableVersion.matches(name.removePrefix("LogDroid-").removeSuffix(".apk"))
+}
+
 internal suspend fun checkStableUpdate(installed: String): StableUpdate? = withContext(Dispatchers.IO) {
     val connection = URL("https://api.github.com/repos/$REPOSITORY/releases/latest")
         .openConnection() as HttpURLConnection
@@ -54,7 +61,7 @@ internal suspend fun checkStableUpdate(installed: String): StableUpdate? = withC
         val assets = release.optJSONArray("assets") ?: return@withContext null
         (0 until assets.length()).firstNotNullOfOrNull { index ->
             assets.optJSONObject(index)?.takeIf {
-                it.optString("name") == "LogDroid.apk" && it.optString("state") == "uploaded"
+                isUploadedReleaseApk(it.optString("name"), it.optString("state"))
             }?.let { StableUpdate(tag) }
         }
     } catch (_: IOException) {

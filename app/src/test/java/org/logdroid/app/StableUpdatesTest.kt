@@ -16,4 +16,26 @@ class StableUpdatesTest {
             assertFalse(isNewerStableVersion(tag, "0.1.0"))
         }
     }
+
+    @Test fun recognizesOldAndVersionedReleaseApks() {
+        assertTrue(isUploadedReleaseApk("LogDroid.apk", "uploaded"))
+        assertTrue(isUploadedReleaseApk("LogDroid-1.0.0.apk", "uploaded"))
+
+        // Earlier packages could use a version in the filename different from the release tag.
+        assertTrue(isNewerStableVersion("v1.0.0", "0.1.0"))
+        assertTrue(isUploadedReleaseApk("LogDroid-0.1.0.apk", "uploaded"))
+    }
+
+    @Test fun rejectsNonReleaseAssetsAndIncompleteUploads() {
+        for (name in listOf(
+            "LogDroid-1.0.0-debug.apk",
+            "LogDroid-1.0.0-unsigned.apk",
+            "LogDroid-1.0.0.apk.sha256",
+            "LogDroid-1.0.0-beta.1.apk",
+            "Other-1.0.0.apk"
+        )) {
+            assertFalse(name, isUploadedReleaseApk(name, "uploaded"))
+        }
+        assertFalse(isUploadedReleaseApk("LogDroid-1.0.0.apk", "starter"))
+    }
 }
