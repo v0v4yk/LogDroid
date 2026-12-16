@@ -377,7 +377,9 @@ private fun Viewer(
             if (covered) return@pointerInput
             val page = presentedPage ?: return@pointerInput
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                // Start waiting after the row's clickable has consumed the initial down in Main.
+                // Otherwise the long-press detector sees that same down as a cancellation.
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                 val root = rootCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
                 if (!listBounds.contains(root.localToRoot(down.position))) return@awaitEachGesture
                 val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
