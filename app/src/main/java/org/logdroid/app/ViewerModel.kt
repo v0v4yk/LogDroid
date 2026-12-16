@@ -32,7 +32,7 @@ data class ViewerState(
     val entry: String? = null,
     val busy: Boolean = false,
     val error: Int? = null,
-    val count: Int = 0,
+    val totalCount: Int = 0,
     val matches: Long = 0,
     val searching: Boolean = false,
     val bytes: Long = 0,
@@ -75,17 +75,26 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     val state = mutableState.asStateFlow()
     private val mutablePages = MutableStateFlow(EventPages("", flowOf(PagingData.empty())))
     val pages = mutablePages.asStateFlow()
-    private val mutableUpdate = MutableStateFlow<StableUpdate?>(null)
+    internal val preferences = ViewerPreferences(application)
+    private val mutableUpdate = MutableStateFlow<UpdateResult?>(null)
     internal val stableUpdate = mutableUpdate.asStateFlow()
-    private var checkedForUpdate = false
+    private var checkedAutomatically = false
 
-    internal fun beginUpdateCheck(installed: String) {
-        if (checkedForUpdate) return
-        checkedForUpdate = true
+    internal fun beginUpdateCheck(installed: String, manual: Boolean = false) {
+        if (!manual && (checkedAutomatically || preferences.get("autoUpdate") != "on")) return
+        if (mutableUpdate.value == UpdateResult.Checking) return
+        if (!manual) checkedAutomatically = true
+        mutableUpdate.value = UpdateResult.Checking
         viewModelScope.launch { mutableUpdate.value = checkStableUpdate(installed) }
     }
-    var filters = Filters()
-        private set
+
+    private fun defaultFilters() = Filters(levels = levelsFrom(preferences.get("minimum")))
+
+    private val mutableFilters = MutableStateFlow(defaultFilters())
+    val activeFilters = mutableFilters.asStateFlow()
+    private var filters: Filters
+        get() = mutableFilters.value
+        set(value) { mutableFilters.value = value }
     var query = ""
         private set
     private var archive: File? = null
@@ -102,7 +111,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     private var matchGeneration: Long? = null
     private var pendingAnchor: ViewportAnchor? = null
 
-    fun open(uri: Uri) = replace {
+    fun open(uri: Uri) = replace(resetFilters = true) {
         mutableState.value = ViewerState(busy = true)
         val signal = CancellationSignal()
         activeOpen.set(signal)
@@ -206,13 +215,13 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
-    fun openEntry(name: String) = replace(preserveArchive = true) {
+    fun openEntry(name: String) = replace(preserveArchive = true, resetFilters = true) {
         importEntry(name)
     }
 
     private suspend fun importEntry(name: String) {
         val copy = archive ?: throw LogError(R.string.error_archive_entry_unavailable)
-        mutableState.update { it.copy(entry = name, busy = true, count = 0, matches = 0, error = null, bytes = 0) }
+        mutableState.update { it.copy(entry = name, busy = true, totalCount = 0, matches = 0, error = null, bytes = 0) }
         try {
             val marked = markedEntries
             if (marked != null) {
@@ -258,10 +267,17 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
 
     fun cancel() = replace(preserveArchive = state.value.entries.size > 1) {
         mutableState.update { it.copy(entries = it.entries.takeIf { list -> list.size > 1 }.orEmpty(),
-            entry = null, busy = false, searching = false, count = 0, matches = 0, bytes = 0) }
+            entry = null, busy = false, searching = false, totalCount = 0, matches = 0, bytes = 0) }
     }
 
-    private fun replace(preserveArchive: Boolean = false, action: suspend () -> Unit) {
+    fun closeLog() = replace(resetFilters = true, clearViewer = true) {}
+
+    private fun replace(
+        preserveArchive: Boolean = false,
+        resetFilters: Boolean = false,
+        clearViewer: Boolean = false,
+        action: suspend () -> Unit
+    ) {
         viewModelScope.launch {
             changes.lock()
             try {
@@ -276,6 +292,11 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                 }
                 importer?.join()
                 clearLog()
+                if (resetFilters) filters = defaultFilters()
+                if (clearViewer) {
+                    query = ""
+                    mutableState.value = ViewerState()
+                }
                 importer = viewModelScope.launch(Dispatchers.IO) {
                     try {
                         initialization.await()
@@ -295,7 +316,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                             archive = null
                             markedEntries = null
                         }
-                        mutableState.update { it.copy(busy = false, searching = false, count = 0,
+                        mutableState.update { it.copy(busy = false, searching = false, totalCount = 0,
                             matches = 0, error = when (error) {
                                 is LogError -> error.resource
                                 is java.util.zip.ZipException -> R.string.error_zip_invalid
@@ -310,6 +331,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun clearLog() {
+        counter?.cancel()
         mutablePages.value = EventPages("", flowOf(PagingData.empty()))
         val db = database
         val path = content?.parentFile
@@ -318,7 +340,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         appliedFilters = Filters()
         matchGeneration = null
         pendingAnchor = null
-        mutableState.update { it.copy(revision = it.revision + 1, hit = null) }
+        mutableState.update { it.copy(revision = it.revision + 1, hit = null, totalCount = 0) }
         scanner?.cancelAndJoin()
         counter?.cancelAndJoin()
         selectionLock.withLock { db?.close() }
@@ -383,6 +405,8 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         return size
     }
 
+    fun updateSearch(value: String) = updateQuery(value, filters)
+
     fun updateQuery(value: String, newFilters: Filters, anchor: ViewportAnchor? = null) {
         if (newFilters != filters || anchor != null) pendingAnchor = anchor
         query = value
@@ -395,7 +419,14 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         val session = file.parentFile?.name ?: return
         scanner?.cancel()
         matchGeneration = null
-        if (pages.value.session != session) publishUnfiltered(dao, session, null)
+        if (pages.value.session != session) {
+            publishUnfiltered(dao, session, null)
+            counter = viewModelScope.launch {
+                dao.count().collect { count ->
+                    mutableState.update { if (it.session == session) it.copy(totalCount = count) else it }
+                }
+            }
+        }
         val changeRows = newFilters.activeMessageExclusions != appliedFilters.activeMessageExclusions ||
             newFilters.copy(messageExclusions = emptyMap()) != appliedFilters.copy(messageExclusions = emptyMap())
         if (!changeRows) {
@@ -430,17 +461,16 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                     val materialize = changeRows && newFilters.count > 0
                     if (!materialize && value.isEmpty()) return@withLock
                     if (!materialize) matchGeneration = revision
-                    val (visible, matches) = scan(dao, file, value, newFilters, revision, materialize)
+                    val matches = scan(dao, file, value, newFilters, revision, materialize)
                     if (materialize) {
                         val target = restore?.let { filteredAnchor(dao, revision, it) }
                         ensureActive()
-                        counter?.cancel()
                         appliedFilters = newFilters
                         pendingAnchor = null
                         mutablePages.value = EventPages(session,
                             Pager(pagingConfig, initialKey = target?.position) { dao.selectedPages(revision) }.flow,
                             revision, target)
-                        mutableState.update { it.copy(count = visible, matches = matches) }
+                        mutableState.update { it.copy(matches = matches) }
                         matchGeneration = revision
                     }
                 }
@@ -457,12 +487,8 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun publishUnfiltered(dao: Events, session: String, anchor: PageAnchor?) {
-        counter?.cancel()
         mutablePages.value = EventPages(session,
             Pager(pagingConfig, initialKey = anchor?.position) { dao.pages() }.flow, anchor = anchor)
-        counter = viewModelScope.launch {
-            dao.count().collect { count -> mutableState.update { it.copy(count = count) } }
-        }
     }
 
     private suspend fun filteredAnchor(dao: Events, generation: Long, anchor: ScrollAnchor): PageAnchor? {
@@ -515,7 +541,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 input?.close()
             }
-            visible to matches
+            matches
         }
 
     suspend fun move(forward: Boolean): SearchHit? {

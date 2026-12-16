@@ -63,4 +63,32 @@
         <item quantity="many">%1$d совпадений</item>
         <item quantity="other">%1$d совпадения</item>
     </plurals>
+    <string name="settings">Настройки</string>
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme">Тема</string>
+    <string name="settings_system">Как в системе</string>
+    <string name="settings_language">Язык</string>
+    <string name="settings_scrollbar">Полоса прокрутки</string>
+    <string name="settings_auto">Авто</string>
+    <string name="settings_always">Всегда видна</string>
+    <string name="settings_never">Всегда скрыта</string>
+    <string name="settings_indicator">Индикатор уровня</string>
+    <string name="settings_bar">Полоска</string>
+    <string name="settings_dot">Точка</string>
+    <string name="settings_logs">Логи</string>
+    <string name="settings_minimum">Уровень по умолчанию</string>
+    <string name="settings_about">О приложении</string>
+    <string name="settings_version">Версия %1$s</string>
+    <string name="settings_auto_update">Проверять обновления при запуске</string>
+    <string name="settings_check_update">Проверить обновления</string>
+    <string name="settings_checking">Проверяем обновления…</string>
+    <string name="settings_current">Установлена последняя версия</string>
+    <string name="settings_update_error">Не удалось проверить обновления</string>
+    <string name="settings_entry_count">%1$d / %2$d</string>
+    <string name="profile_title">Профили</string>
+    <string name="profile_save">Сохранить профиль</string>
+    <string name="profile_name">Название профиля</string>
+    <string name="profile_replace">Перезаписать профиль</string>
+    <string name="profile_remove">Удалить</string>
+    <string name="profile_delete">Удалить профиль «%1$s»?</string>
 </resources>

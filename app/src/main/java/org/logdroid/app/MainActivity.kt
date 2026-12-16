@@ -14,7 +14,27 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import android.app.LocaleManager
+import android.content.Context
+import android.content.res.Configuration
+import android.os.LocaleList
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import java.util.Locale
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +52,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
@@ -66,16 +87,38 @@ import kotlinx.coroutines.withTimeoutOrNull
 class MainActivity : ComponentActivity() {
     private val viewer by lazy { ViewModelProvider(this)[ViewerModel::class.java] }
 
+    override fun attachBaseContext(base: Context) {
+        val tag = if (Build.VERSION.SDK_INT < 33) ViewerPreferences(base).get("locale") else ""
+        val localized = if (tag.isEmpty()) base else {
+            val configuration = Configuration(base.resources.configuration)
+            configuration.setLocale(Locale.forLanguageTag(tag))
+            base.createConfigurationContext(configuration)
+        }
+        super.attachBaseContext(localized)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) receive(intent)
-        val settings = getSharedPreferences("appearance", MODE_PRIVATE)
+        val settings = viewer.preferences
         @Suppress("DEPRECATION")
         val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         viewer.beginUpdateCheck(installed)
         setContent {
-            var dark by remember { mutableStateOf(settings.getBoolean("dark", true)) }
+            var theme by remember { mutableStateOf(settings.get("theme")) }
+            var showSettings by rememberSaveable { mutableStateOf(false) }
+            var scrollbar by remember { mutableStateOf(settings.get("scrollbar")) }
+            var indicator by remember { mutableStateOf(settings.get("indicator")) }
+            val locale = if (Build.VERSION.SDK_INT >= 33)
+                getSystemService(LocaleManager::class.java).applicationLocales.toLanguageTags().substringBefore(',')
+            else settings.get("locale")
+            val dark = when (theme) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
+            }
             val update by viewer.stableUpdate.collectAsStateWithLifecycle()
+            val release = (update as? UpdateResult.Available)?.release
             var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
             SideEffect {
                 androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -85,12 +128,39 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFBBCAFF)) else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) {
-                    Viewer(viewer, dark) {
-                        dark = !dark
-                        settings.edit().putBoolean("dark", dark).apply()
+                    val focus = LocalFocusManager.current
+Viewer(viewer, scrollbar, indicator, showSettings, ::finish) {
+                        focus.clearFocus()
+                        showSettings = true
+                    }
+                    if (showSettings) {
+                        Surface(Modifier.fillMaxSize().pointerInput(Unit) {}) {
+                            SettingsScreen(settings, theme, locale, installed, update, change = { key, value ->
+                                if (key == "locale" && value != locale) {
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        getSystemService(LocaleManager::class.java).applicationLocales =
+                                            LocaleList.forLanguageTags(value)
+                                    } else {
+                                        settings.set(key, value)
+                                        recreate()
+                                    }
+                                } else if (key != "locale") {
+                                    settings.set(key, value)
+                                    when (key) {
+                                        "theme" -> theme = value
+                                        "scrollbar" -> scrollbar = value
+                                        "indicator" -> indicator = value
+                                    }
+                                }
+                            }, checkUpdate = {
+                                dismissedTag = null
+                                viewer.beginUpdateCheck(installed, manual = true)
+                            }, close = { showSettings = false })
+                        }
+                        BackHandler { showSettings = false }
                     }
                 }
-                update?.takeIf { it.tag != dismissedTag }?.let { release ->
+                release?.takeIf { it.tag != dismissedTag }?.let { release ->
                     AlertDialog(
                         onDismissRequest = { dismissedTag = release.tag },
                         title = { Text(stringResource(R.string.update_title)) },
@@ -136,14 +206,14 @@ class MainActivity : ComponentActivity() {
 }
 
 private val severityColors = mapOf(
-    "TRACE" to Color(0xFF9BA8BA), "DEBUG" to Color(0xFF80BFFF),
-    "INFO" to Color(0xFF7BD9AA), "WARN" to Color(0xFFFFCF5A),
-    "ERROR" to Color(0xFFFF747D), "FATAL" to Color(0xFFD8A3FF)
+    "TRACE" to Color(0xFFCED8E8), "DEBUG" to Color(0xFFA3D3FF),
+    "INFO" to Color(0xFFA1F3C0), "WARN" to Color(0xFFFFDA74),
+    "ERROR" to Color(0xFFFFA0A7), "FATAL" to Color(0xFFE6BDFF)
 )
 private val lightSeverityColors = mapOf(
-    "TRACE" to Color(0xFF49566A), "DEBUG" to Color(0xFF12598B),
-    "INFO" to Color(0xFF186343), "WARN" to Color(0xFF795300),
-    "ERROR" to Color(0xFF9B2433), "FATAL" to Color(0xFF73399F)
+    "TRACE" to Color(0xFF344259), "DEBUG" to Color(0xFF004D83),
+    "INFO" to Color(0xFF005235), "WARN" to Color(0xFF664500),
+    "ERROR" to Color(0xFF8C0922), "FATAL" to Color(0xFF652384)
 )
 
 @Composable
@@ -154,7 +224,9 @@ private data class PresentedEvent(val page: EventPages, val event: Event)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
+private fun Viewer(
+    model: ViewerModel, scrollbar: String, indicator: String, covered: Boolean, exit: () -> Unit, openSettings: () -> Unit
+) {
     val state by model.state.collectAsStateWithLifecycle()
     val pages = model.pages.collectAsStateWithLifecycle().value
     val session = state.session
@@ -171,18 +243,16 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
         rememberLazyListState(initialAnchor?.position ?: 0, initialAnchor?.offset ?: 0)
     }
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     var query by remember { mutableStateOf(model.query) }
     var searchOpen by rememberSaveable { mutableStateOf(model.query.isNotEmpty()) }
     val searchFocus = remember { FocusRequester() }
-    var filters by remember { mutableStateOf(model.filters) }
-    LaunchedEffect(state.searching, state.error) {
-        if (!state.searching) filters = model.filters
-    }
+    val filters by model.activeFilters.collectAsStateWithLifecycle()
     var showFilters by remember { mutableStateOf(false) }
     var showArchive by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
-    var selected by remember(state.session, pages.session) { mutableStateOf(emptyMap<Long, Event>()) }
+    var selected by remember(session, presentedPage) { mutableStateOf(emptyMap<Long, Event>()) }
     var copying by remember(state.session, pages.session) { mutableStateOf(false) }
     val pageCount = if (pages.session == session) snapshot.size else 0
     val currentPageCount = if (presentedPage === pages) pageCount else 0
@@ -228,11 +298,20 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
     fun closeSearch() {
         searchOpen = false
         query = ""
-        model.updateQuery(query, filters)
+        model.updateSearch(query)
     }
 
-    BackHandler(enabled = searchOpen || selected.isNotEmpty()) {
-        if (selected.isNotEmpty()) selected = emptyMap() else closeSearch()
+    BackHandler {
+        when {
+            selected.isNotEmpty() -> selected = emptyMap()
+            searchOpen -> closeSearch()
+            session.isNotEmpty() || state.busy || state.error != null || state.entries.isNotEmpty() ||
+                !state.name.isNullOrEmpty() -> {
+                query = ""
+                model.closeLog()
+            }
+            else -> exit()
+        }
     }
 
     fun move(forward: Boolean) {
@@ -252,14 +331,94 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var listBounds by remember { mutableStateOf(Rect.Zero) }
+    var dragPosition by remember(listState) { mutableStateOf<Offset?>(null) }
+    var range by remember(listState) { mutableStateOf<DragSelection?>(null) }
+
+    fun rowAt(position: Offset): Int? {
+        val y = position.y.coerceIn(listBounds.top, (listBounds.bottom - 1f).coerceAtLeast(listBounds.top)) -
+            listBounds.top
+        return listState.layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
+    }
+
+    fun extendSelection(position: Offset): Boolean {
+        val active = range ?: return false
+        val target = rowAt(position) ?: return false
+        if (model.pages.value !== active.page) return false
+        val current = entries.itemSnapshotList
+        val previous = active.endpoint
+        val reached = active.extend(target) { index ->
+            current.getOrNull(index)?.takeIf { it.page === active.page }?.event
+        }
+        if (previous != active.endpoint) selected = active.selection()
+        return reached
+    }
+
+    LaunchedEffect(listState, range) {
+        if (range == null) return@LaunchedEffect
+        val edge = with(density) { 56.dp.toPx() }
+        val maximum = with(density) { 20.dp.toPx() }
+        while (true) {
+            withFrameNanos { }
+            if (model.pages.value !== range?.page) break
+            val finger = dragPosition ?: continue
+            if (!extendSelection(finger)) continue
+            val top = ((listBounds.top + edge - finger.y) / edge).coerceIn(0f, 1f)
+            val bottom = ((finger.y - listBounds.bottom + edge) / edge).coerceIn(0f, 1f)
+            val velocity = (bottom - top) * maximum
+            if (velocity != 0f) listState.scrollBy(velocity)
+        }
+    }
+
+    val accessibility = if (covered) Modifier.clearAndSetSemantics {} else Modifier
+    Box(Modifier.fillMaxSize().then(accessibility).onGloballyPositioned { rootCoordinates = it }
+        .pointerInput(listState, presentedPage, covered) {
+            if (covered) return@pointerInput
+            val page = presentedPage ?: return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val root = rootCoordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
+                if (!listBounds.contains(root.localToRoot(down.position))) return@awaitEachGesture
+                val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                val position = root.localToRoot(held.position)
+                val anchor = rowAt(position) ?: return@awaitEachGesture
+                val event = entries.itemSnapshotList.getOrNull(anchor)
+                    ?.takeIf { it.page === page && model.pages.value === page }?.event ?: return@awaitEachGesture
+                val initial = selected
+                val activated = DragSelection(page, anchor, event, initial)
+                range = activated
+                selected = activated.selection()
+                held.consume()
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                            .firstOrNull { it.id == held.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (change.isConsumed) break
+                        val finger = root.localToRoot(change.position)
+                        if (dragPosition != null || finger != position) {
+                            dragPosition = finger
+                            extendSelection(finger)
+                        }
+                        change.consume()
+                    }
+                } finally {
+                    dragPosition = null
+                    range = null
+                }
+            }
+        }) {
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = toggleTheme) {
+                    IconButton(onClick = openSettings) {
                         Icon(
-                            painterResource(if (dark) R.drawable.ic_day else R.drawable.ic_night),
-                            contentDescription = stringResource(if (dark) R.string.light_theme else R.string.dark_theme)
+                            painterResource(R.drawable.ic_settings),
+                            contentDescription = stringResource(R.string.settings)
                         )
                     }
                 },
@@ -269,12 +428,12 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
             if (state.entries.size > 1) {
                 TextButton(onClick = { showArchive = true }) { Text(state.entry ?: stringResource(R.string.choose_log)) }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selected.isEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showFilters = true }) {
                     Text(if (filters.count == 0) stringResource(R.string.filters)
                         else stringResource(R.string.filters_count, filters.count))
                 }
-                Text(pluralStringResource(R.plurals.entry_count, pageCount, pageCount), Modifier.weight(1f))
+                Text(stringResource(R.string.settings_entry_count, pageCount, state.totalCount), Modifier.weight(1f))
                 IconButton(enabled = currentPageCount > 0, onClick = {
                     scope.launch {
                         if (model.pages.value === pages && entries.itemSnapshotList.items.firstOrNull()?.page === pages) {
@@ -292,11 +451,11 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                     }
                 }
             }
-            if (searchOpen) {
+            if (searchOpen && selected.isEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it.take(4096); model.updateQuery(query, filters) },
+onValueChange = { query = it.take(4096); model.updateSearch(query) },
                         label = { Text(stringResource(R.string.search)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).focusRequester(searchFocus)
@@ -331,14 +490,15 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                     TextButton(enabled = !copying, onClick = ::copySelection) { Text(stringResource(R.string.copy)) }
                     TextButton(enabled = selected.values.any { it.logger.isNotEmpty() }, onClick = {
                         val names = selected.values.map { it.logger }.filter { it.isNotEmpty() }.toSet()
-                        filters = filters.copy(included = filters.included - names, excluded = filters.excluded + names)
+                        val updated = filters.copy(included = filters.included - names, excluded = filters.excluded + names)
                         selected = emptyMap()
-                        model.updateQuery(query, filters, scrollAnchor())
+                        model.updateQuery(query, updated, scrollAnchor())
                     }) { Text(stringResource(R.string.exclude_loggers)) }
                 }
             }
             Box(Modifier.weight(1f)) {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()
+                    .onGloballyPositioned { listBounds = it.boundsInRoot() }) {
                     items(pageCount, key = { index ->
                         snapshot.getOrNull(index)?.event?.id?.let { "$session:$it" } ?: "placeholder:$index"
                     }) { index ->
@@ -351,12 +511,12 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                             val hit = state.hit?.takeIf { it.session == row.page.session && it.row.eventId == event.id }
                             EventRow(model, event, query, row.page.session, hit, event.id in selected,
                                 toggleSelection = { toggleSelection(event) },
-                                selectOnClick = selected.isNotEmpty())
+                                selectOnClick = selected.isNotEmpty(), bar = indicator == "bar")
                             HorizontalDivider()
                         }
                     }
                 }
-                FastScrollIndicator(listState, currentPageCount, pages,
+                if (scrollbar != "never") FastScrollIndicator(listState, currentPageCount, pages, scrollbar == "always",
                     Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(36.dp))
             }
         }
@@ -381,7 +541,6 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
     }
     if (showFilters) {
         FilterSheet(model, filters, dismiss = { showFilters = false }) {
-            filters = it
             model.updateQuery(query, it, scrollAnchor())
             showFilters = false
         }
@@ -389,7 +548,7 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
 }
 
 @Composable
-private fun FastScrollIndicator(list: LazyListState, total: Int, pages: EventPages, modifier: Modifier) {
+private fun FastScrollIndicator(list: LazyListState, total: Int, pages: EventPages, always: Boolean, modifier: Modifier) {
     var visible by remember(list) { mutableStateOf(false) }
     var dragging by remember(list, pages) { mutableStateOf(false) }
     var dragFraction by remember(list, pages) { mutableFloatStateOf(0f) }
@@ -405,7 +564,11 @@ private fun FastScrollIndicator(list: LazyListState, total: Int, pages: EventPag
     }
     val rows = list.layoutInfo.visibleItemsInfo.size
     val visibleRows by rememberUpdatedState(rows)
-    if ((visible || dragging) && total > rows && rows > 0) {
+    if (total > 0 && rows >= total && (always || visible && (list.canScrollBackward || list.canScrollForward))) {
+        Box(modifier.padding(end = 3.dp), contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.fillMaxHeight().width(3.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
+        }
+    } else if ((always || visible || dragging) && total > rows && rows > 0) {
         BoxWithConstraints(modifier.padding(end = 3.dp)) {
             val handle = minOf(44.dp, maxHeight)
             val travel = maxHeight - handle
@@ -443,7 +606,7 @@ private fun FastScrollIndicator(list: LazyListState, total: Int, pages: EventPag
 @Composable
 private fun EventRow(
     model: ViewerModel, event: Event, query: String, session: String, hit: SearchHit?,
-    selected: Boolean, toggleSelection: () -> Unit, selectOnClick: Boolean
+    selected: Boolean, toggleSelection: () -> Unit, selectOnClick: Boolean, bar: Boolean
 ) {
     var expanded by remember(event) { mutableStateOf(false) }
     val message by produceState(TextWindow(""), event, expanded, session, if (expanded) null else hit, query) {
@@ -457,13 +620,18 @@ private fun EventRow(
     val hasHeader = event.time.isNotEmpty()
     Column(Modifier.fillMaxWidth()
         .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-        .combinedClickable(onLongClick = toggleSelection,
-            onClick = { if (selectOnClick) toggleSelection() else expanded = !expanded })
+        .semantics { onLongClick { toggleSelection(); true } }
+        .clickable { if (selectOnClick) toggleSelection() else expanded = !expanded }
+        .drawBehind {
+            if (bar && hasHeader) drawRect(color, size = Size(4.dp.toPx(), size.height))
+        }
         .padding(12.dp)) {
         if (hasHeader) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).background(color, CircleShape))
-                Spacer(Modifier.width(8.dp))
+                if (!bar) {
+                    Box(Modifier.size(8.dp).background(color, CircleShape))
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(highlight(event.time, query), style = MaterialTheme.typography.labelMedium)
                 if (expanded) Text("  ${event.level}", color = color)
                 else if (event.logger.isNotEmpty()) {
@@ -564,7 +732,7 @@ private fun highlight(text: String, query: String, active: IntRange? = null, sty
         addStyle(SpanStyle(background = Color(0xFF725210), color = Color.White), match, start)
     }
     if (active != null) {
-        addStyle(SpanStyle(background = Color(0xFFFFCF5A), color = Color.Black), active.first, active.last + 1)
+        addStyle(SpanStyle(background = Color(0xFFFFDA74), color = Color.Black), active.first, active.last + 1)
     }
 }
 
@@ -573,6 +741,10 @@ private fun highlight(text: String, query: String, active: IntRange? = null, sty
 private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Unit, apply: (Filters) -> Unit) {
     var draft by remember { mutableStateOf(current) }
     var exclusionInput by remember { mutableStateOf("") }
+    var profiles by remember { mutableStateOf(model.preferences.profiles()) }
+    var showProfiles by remember { mutableStateOf(false) }
+    var profileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteProfile by rememberSaveable { mutableStateOf<String?>(null) }
     fun withPendingExclusion(): Filters {
         if (exclusionInput.isBlank()) return draft
         return draft.copy(messageExclusions = draft.messageExclusions + (exclusionInput to true))
@@ -590,6 +762,27 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { apply(Filters()) }) { Text(stringResource(R.string.reset)) }
                 Button(onClick = { apply(withPendingExclusion()) }) { Text(stringResource(R.string.apply)) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    TextButton(enabled = profiles.isNotEmpty(), onClick = { showProfiles = true }) {
+                        Text(stringResource(R.string.profile_title))
+                    }
+                    DropdownMenu(showProfiles, onDismissRequest = { showProfiles = false }) {
+                        profiles.toSortedMap().forEach { (name, filters) ->
+                            DropdownMenuItem(text = { Text(name) }, onClick = {
+                                showProfiles = false
+                                apply(filters)
+                            }, trailingIcon = {
+                                TextButton(onClick = {
+                                    showProfiles = false
+                                    deleteProfile = name
+                                }) { Text(stringResource(R.string.profile_remove)) }
+                            })
+                        }
+                    }
+                }
+                TextButton(onClick = { profileName = "" }) { Text(stringResource(R.string.profile_save)) }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             item {
@@ -639,7 +832,7 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
                                     })
                                 },
                                 onClick = {
-                                    draft = draft.copy(levels = severityColors.keys.dropWhile { it != level }.toSet())
+                                    draft = draft.copy(levels = levelsFrom(level))
                                     showLevels = false
                                 }
                             )
@@ -661,6 +854,40 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
             }
             }
         }
+    }
+    profileName?.let { name ->
+        AlertDialog(
+            onDismissRequest = { profileName = null },
+            title = { Text(stringResource(R.string.profile_save)) },
+            text = {
+                OutlinedTextField(name, { profileName = it.take(80) }, singleLine = true,
+                    label = { Text(stringResource(R.string.profile_name)) })
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    profiles = profiles + (name.trim() to withPendingExclusion())
+                    model.preferences.saveProfiles(profiles)
+                    profileName = null
+                }) {
+                    Text(stringResource(if (name.trim() in profiles) R.string.profile_replace else R.string.profile_save))
+                }
+            },
+            dismissButton = { TextButton(onClick = { profileName = null }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
+    deleteProfile?.let { name ->
+        AlertDialog(
+            onDismissRequest = { deleteProfile = null },
+            title = { Text(stringResource(R.string.profile_delete, name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    profiles = profiles - name
+                    model.preferences.saveProfiles(profiles)
+                    deleteProfile = null
+                }) { Text(stringResource(R.string.profile_remove)) }
+            },
+            dismissButton = { TextButton(onClick = { deleteProfile = null }) { Text(stringResource(R.string.cancel)) } }
+        )
     }
 }
 

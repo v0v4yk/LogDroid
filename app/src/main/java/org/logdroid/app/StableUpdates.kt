@@ -33,7 +33,14 @@ internal fun isUploadedReleaseApk(name: String, state: String): Boolean {
     return stableVersion.matches(name.removePrefix("LogDroid-").removeSuffix(".apk"))
 }
 
-internal suspend fun checkStableUpdate(installed: String): StableUpdate? = withContext(Dispatchers.IO) {
+internal sealed interface UpdateResult {
+    data object Checking : UpdateResult
+    data object Current : UpdateResult
+    data object Failed : UpdateResult
+    data class Available(val release: StableUpdate) : UpdateResult
+}
+
+internal suspend fun checkStableUpdate(installed: String): UpdateResult = withContext(Dispatchers.IO) {
     val connection = URL("https://api.github.com/repos/$REPOSITORY/releases/latest")
         .openConnection() as HttpURLConnection
     connection.connectTimeout = 4000
@@ -42,14 +49,14 @@ internal suspend fun checkStableUpdate(installed: String): StableUpdate? = withC
     connection.setRequestProperty("Accept", "application/vnd.github+json")
     connection.setRequestProperty("User-Agent", "LogDroid")
     try {
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext UpdateResult.Failed
         val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
             val result = StringBuilder()
             val buffer = CharArray(4096)
             while (true) {
                 val count = reader.read(buffer)
                 if (count < 0) break
-                if (result.length + count > MAX_RELEASE_CHARS) return@withContext null
+                if (result.length + count > MAX_RELEASE_CHARS) return@withContext UpdateResult.Failed
                 result.append(buffer, 0, count)
             }
             result.toString()
@@ -57,17 +64,17 @@ internal suspend fun checkStableUpdate(installed: String): StableUpdate? = withC
         val release = JSONObject(body)
         val tag = release.optString("tag_name")
         if (release.optBoolean("draft", true) || release.optBoolean("prerelease", true) ||
-            !isNewerStableVersion(tag, installed)) return@withContext null
-        val assets = release.optJSONArray("assets") ?: return@withContext null
+            !isNewerStableVersion(tag, installed)) return@withContext UpdateResult.Current
+        val assets = release.optJSONArray("assets") ?: return@withContext UpdateResult.Failed
         (0 until assets.length()).firstNotNullOfOrNull { index ->
             assets.optJSONObject(index)?.takeIf {
                 isUploadedReleaseApk(it.optString("name"), it.optString("state"))
-            }?.let { StableUpdate(tag) }
-        }
+            }?.let { UpdateResult.Available(StableUpdate(tag)) }
+        } ?: UpdateResult.Current
     } catch (_: IOException) {
-        null
+        UpdateResult.Failed
     } catch (_: JSONException) {
-        null
+        UpdateResult.Failed
     } finally {
         connection.disconnect()
     }
