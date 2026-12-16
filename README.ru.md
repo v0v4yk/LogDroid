@@ -26,7 +26,7 @@
 
 ## Релиз
 
-В окружении GitHub Actions `release` настройте секреты `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Храните резервную копию ключа отдельно. Перед каждым тегом обновите `versionName` и `versionCode` в `app/build.gradle.kts`. Для обновлений сохраняйте `applicationId` и ключ подписи.
+В окружении GitHub Actions `release` настройте секреты `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Храните резервную копию ключа отдельно. Отправьте тег, например `v0.1.3`. Gradle получит из тега имя APK, `versionName` и `versionCode`. Для локальной сборки с конкретным тегом передайте Gradle параметр `-PreleaseTag=v0.1.3`. Для обновлений сохраняйте `applicationId` и ключ подписи.
 
 ## Вклад в проект
 

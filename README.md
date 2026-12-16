@@ -26,7 +26,7 @@ Each log is limited to 3 GiB after extraction and 12 million events. Dense logs 
 
 ## Releases
 
-Configure `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in the GitHub Actions `release` environment. Keep a separate backup of the signing key. Update `versionName` and `versionCode` in `app/build.gradle.kts` before tagging a release. Keep the same `applicationId` and signing key for updates.
+Configure `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in the GitHub Actions `release` environment. Keep a separate backup of the signing key. Push a tag such as `v0.1.3`. Gradle derives the APK filename, `versionName`, and `versionCode` from the tag. To build for a specific tag locally, pass `-PreleaseTag=v0.1.3` to Gradle. Keep the same `applicationId` and signing key for updates.
 
 ## Contributing
 

@@ -16,7 +16,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - run: bash gradlew testDebugUnitTest lintDebug assembleDebug
+      - run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=("-PreleaseTag=$GITHUB_REF_NAME")
+          fi
+          bash gradlew testDebugUnitTest lintDebug assembleDebug "${args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: LogDroid-debug
@@ -35,7 +40,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - run: bash gradlew assembleRelease
+      - run: bash gradlew assembleRelease "-PreleaseTag=$GITHUB_REF_NAME"
       - name: Sign and verify APK
         id: sign
         env:
