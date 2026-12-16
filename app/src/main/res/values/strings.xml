@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="light_theme">Switch to light theme</string>
+    <string name="dark_theme">Switch to dark theme</string>
+    <string name="update_title">Update available</string>
+    <string name="update_message">LogDroid %1$s is available on GitHub.</string>
+    <string name="update_open">Open release</string>
     <string name="scroll_bottom">Go to last entry</string>
     <string name="filter_any">Any</string>
+    <string name="log_levels">Minimum level: %1$s · Excluded: %2$d</string>
     <string name="selected_count">Selected: %1$d</string>
     <string name="copy">Copy</string>
     <string name="copied">Copied to clipboard</string>

@@ -43,7 +43,13 @@ data class ViewerState(
 
 data class SearchHit(val row: Selection, val ordinal: Long, val revision: Long, val session: String)
 
-data class EventPages(val session: String, val rows: Flow<PagingData<Event>>)
+data class EventPages(
+    val session: String, val rows: Flow<PagingData<Event>>,
+    val generation: Long = 0, val anchor: PageAnchor? = null
+)
+data class ScrollAnchor(val id: Long, val offset: Int)
+data class ViewportAnchor(val generation: Long, val position: Int, val id: Long?, val offset: Int)
+data class PageAnchor(val position: Int, val id: Long, val offset: Int)
 
 class ViewerModel(application: Application) : AndroidViewModel(application) {
     private companion object {
@@ -69,6 +75,15 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     val state = mutableState.asStateFlow()
     private val mutablePages = MutableStateFlow(EventPages("", flowOf(PagingData.empty())))
     val pages = mutablePages.asStateFlow()
+    private val mutableUpdate = MutableStateFlow<StableUpdate?>(null)
+    internal val stableUpdate = mutableUpdate.asStateFlow()
+    private var checkedForUpdate = false
+
+    internal fun beginUpdateCheck(installed: String) {
+        if (checkedForUpdate) return
+        checkedForUpdate = true
+        viewModelScope.launch { mutableUpdate.value = checkStableUpdate(installed) }
+    }
     var filters = Filters()
         private set
     var query = ""
@@ -83,7 +98,9 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
     private val changes = kotlinx.coroutines.sync.Mutex()
     private val selectionLock = kotlinx.coroutines.sync.Mutex()
     private val pagingConfig = PagingConfig(pageSize = 48, jumpThreshold = 144)
-    private var selected = false
+    private var appliedFilters = Filters()
+    private var matchGeneration: Long? = null
+    private var pendingAnchor: ViewportAnchor? = null
 
     fun open(uri: Uri) = replace {
         mutableState.value = ViewerState(busy = true)
@@ -118,7 +135,7 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
             activeOpen.compareAndSet(signal, null)
         }
         activeInput.set(stream)
-        try {
+        val automatic = try {
             stream.buffered().use { input ->
                 currentCoroutineContext().ensureActive()
                 readSource(input, state.value.name.orEmpty())
@@ -126,9 +143,10 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         } finally {
             activeInput.compareAndSet(stream, null)
         }
+        automatic?.let { importEntry(it) }
     }
 
-    private suspend fun readSource(input: java.io.BufferedInputStream, name: String) {
+    private suspend fun readSource(input: java.io.BufferedInputStream, name: String): String? {
             input.mark(4)
             val signature = ByteArray(4)
             var length = 0
@@ -180,14 +198,20 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
                 checkLog(entries.size == entries.toSet().size, R.string.error_archive_duplicates)
                 markedEntries = marked?.associateBy { it.name }
                 Log.d("LogDroid", "ZIP copy and catalog: ${SystemClock.elapsedRealtime() - started} ms")
-                mutableState.update { it.copy(entries = entries, busy = false, bytes = 0) }
+                mutableState.update { it.copy(entries = entries, busy = entries.size == 1, bytes = 0) }
+                return entries.singleOrNull()
             } else {
                 importLog(input)
+                return null
             }
     }
 
     fun openEntry(name: String) = replace(preserveArchive = true) {
-        val copy = archive ?: return@replace
+        importEntry(name)
+    }
+
+    private suspend fun importEntry(name: String) {
+        val copy = archive ?: throw LogError(R.string.error_archive_entry_unavailable)
         mutableState.update { it.copy(entry = name, busy = true, count = 0, matches = 0, error = null, bytes = 0) }
         try {
             val marked = markedEntries
@@ -232,8 +256,9 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cancel() = replace(preserveArchive = state.value.entries.isNotEmpty()) {
-        mutableState.update { it.copy(entry = null, busy = false, searching = false, count = 0, matches = 0, bytes = 0) }
+    fun cancel() = replace(preserveArchive = state.value.entries.size > 1) {
+        mutableState.update { it.copy(entries = it.entries.takeIf { list -> list.size > 1 }.orEmpty(),
+            entry = null, busy = false, searching = false, count = 0, matches = 0, bytes = 0) }
     }
 
     private fun replace(preserveArchive: Boolean = false, action: suspend () -> Unit) {
@@ -290,6 +315,9 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         val path = content?.parentFile
         content = null
         database = null
+        appliedFilters = Filters()
+        matchGeneration = null
+        pendingAnchor = null
         mutableState.update { it.copy(revision = it.revision + 1, hit = null) }
         scanner?.cancelAndJoin()
         counter?.cancelAndJoin()
@@ -312,8 +340,25 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         }
         val dao = db.events()
         var first = true
-        val size = indexLog(input, file, { rows ->
+        var readNanos = 0L
+        var indexNanos = 0L
+        val measuredInput = object : FilterInputStream(input) {
+            override fun read(): Int {
+                val start = SystemClock.elapsedRealtimeNanos()
+                return super.read().also { readNanos += SystemClock.elapsedRealtimeNanos() - start }
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val start = SystemClock.elapsedRealtimeNanos()
+                return super.read(buffer, offset, length).also {
+                    readNanos += SystemClock.elapsedRealtimeNanos() - start
+                }
+            }
+        }
+        val size = indexLog(measuredInput, file, { rows ->
+            val start = SystemClock.elapsedRealtimeNanos()
             dao.insert(rows)
+            indexNanos += SystemClock.elapsedRealtimeNanos() - start
             if (first) {
                 first = false
                 Log.d("LogDroid", "First indexed batch: ${SystemClock.elapsedRealtime() - started} ms")
@@ -321,92 +366,151 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         }) { bytes ->
             mutableState.update { it.copy(bytes = bytes) }
         }
-        Log.d("LogDroid", "Log import: ${SystemClock.elapsedRealtime() - started} ms")
+        val totalMs = SystemClock.elapsedRealtime() - started
+        val readMs = readNanos / 1_000_000
+        val indexMs = indexNanos / 1_000_000
+        Log.d("LogDroid", "Log import: total=$totalMs ms, read/inflate=$readMs ms, " +
+            "Room=$indexMs ms, decode/cache=${(totalMs - readMs - indexMs).coerceAtLeast(0)} ms")
         return size
     }
 
-    fun updateQuery(value: String, newFilters: Filters) {
+    fun updateQuery(value: String, newFilters: Filters, anchor: ViewportAnchor? = null) {
+        if (newFilters != filters || anchor != null) pendingAnchor = anchor
         query = value
         filters = newFilters
-        mutableState.update { it.copy(revision = it.revision + 1, matches = 0, hit = null) }
+        val revision = state.value.revision + 1
+        mutableState.update { it.copy(revision = revision, matches = 0, hit = null,
+            error = it.error.takeUnless { error -> error == R.string.error_search }) }
         val dao = database?.events() ?: return
         val file = content ?: return
         val session = file.parentFile?.name ?: return
-        val previous = scanner
-        previous?.cancel()
-        counter?.cancel()
-        selected = value.isNotEmpty() || newFilters.count > 0
-        mutableState.update { it.copy(matches = 0, searching = selected) }
-        if (!selected) {
-            mutablePages.value = EventPages(session, Pager(pagingConfig) { dao.pages() }.flow)
-            counter = viewModelScope.launch {
-                dao.count().collect { count -> mutableState.update { it.copy(count = count) } }
-            }
+        scanner?.cancel()
+        matchGeneration = null
+        if (pages.value.session != session) publishUnfiltered(dao, session, null)
+        val changeRows = newFilters != appliedFilters
+        if (!changeRows) pendingAnchor = null
+        if (!changeRows && value.isEmpty()) {
+            mutableState.update { it.copy(searching = false) }
             return
         }
-        val filterRows = newFilters.count > 0
-        if (!filterRows) {
-            mutablePages.value = EventPages(session, Pager(pagingConfig) { dao.pages() }.flow)
-            counter = viewModelScope.launch {
-                dao.count().collect { count -> mutableState.update { it.copy(count = count) } }
-            }
-        }
+        mutableState.update { it.copy(searching = true) }
         scanner = viewModelScope.launch {
             try {
-                delay(180)
+                if (value.isNotEmpty()) delay(120)
                 selectionLock.withLock {
-                    dao.clearSelection()
-                    if (filterRows) {
-                        mutablePages.value = EventPages(session, Pager(pagingConfig) { dao.selectedPages() }.flow)
-                        mutableState.update { it.copy(count = 0) }
+                    val restore = pendingAnchor?.let { viewport ->
+                        val id = viewport.id ?: if (viewport.generation == 0L) {
+                            dao.eventAt(viewport.position)
+                        } else {
+                            dao.selectedEventAt(viewport.generation, viewport.position)
+                        }
+                        id?.let { ScrollAnchor(it, viewport.offset) }
                     }
-                    scan(dao, file, value, newFilters, filterRows)
+                    dao.pruneSelections(pages.value.generation)
+                    if (changeRows && newFilters.count == 0) {
+                        val target = restore?.let { PageAnchor(dao.positionBefore(it.id), it.id, it.offset) }
+                        ensureActive()
+                        publishUnfiltered(dao, session, target)
+                        appliedFilters = newFilters
+                        pendingAnchor = null
+                    }
+                    val materialize = changeRows && newFilters.count > 0
+                    if (!materialize && value.isEmpty()) return@withLock
+                    if (!materialize) matchGeneration = revision
+                    val (visible, matches) = scan(dao, file, value, newFilters, revision, materialize)
+                    if (materialize) {
+                        val target = restore?.let { filteredAnchor(dao, revision, it) }
+                        ensureActive()
+                        counter?.cancel()
+                        appliedFilters = newFilters
+                        pendingAnchor = null
+                        mutablePages.value = EventPages(session,
+                            Pager(pagingConfig, initialKey = target?.position) { dao.selectedPages(revision) }.flow,
+                            revision, target)
+                        mutableState.update { it.copy(count = visible, matches = matches) }
+                        matchGeneration = revision
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                ensureActive()
+                filters = appliedFilters
+                pendingAnchor = null
                 mutableState.update { it.copy(error = (error as? LogError)?.resource ?: R.string.error_search) }
             }
             mutableState.update { it.copy(searching = false) }
         }
     }
 
-    private suspend fun scan(dao: Events, file: File, value: String, filters: Filters, filterRows: Boolean) =
+    private fun publishUnfiltered(dao: Events, session: String, anchor: PageAnchor?) {
+        counter?.cancel()
+        mutablePages.value = EventPages(session,
+            Pager(pagingConfig, initialKey = anchor?.position) { dao.pages() }.flow, anchor = anchor)
+        counter = viewModelScope.launch {
+            dao.count().collect { count -> mutableState.update { it.copy(count = count) } }
+        }
+    }
+
+    private suspend fun filteredAnchor(dao: Events, generation: Long, anchor: ScrollAnchor): PageAnchor? {
+        val after = dao.atOrAfter(generation, anchor.id)
+        val before = dao.before(generation, anchor.id)
+        val closest = when {
+            after == null -> before
+            before == null || after.eventId - anchor.id <= anchor.id - before.eventId -> after
+            else -> before
+        }
+        return closest?.let { PageAnchor(it.position, it.eventId, if (it.eventId == anchor.id) anchor.offset else 0) }
+    }
+
+    private suspend fun scan(dao: Events, file: File, value: String, filters: Filters, generation: Long, materialize: Boolean) =
         withContext(Dispatchers.IO) {
             var last = 0L
             var visible = 0
             var matches = 0L
-            while (true) {
-                ensureActive()
-                val importing = state.value.busy
-                val events = dao.batch(last)
-                if (events.isEmpty()) {
-                    if (!importing) break
-                    delay(120)
-                    continue
-                }
-                val rows = RandomAccessFile(file, "r").use { input ->
-                    events.mapNotNull { event ->
-                        val occurrences = inspect(input, event, filters, value) ?: return@mapNotNull null
+            val needsText = value.isNotEmpty() || filters.contains.isNotEmpty() || filters.excludes.isNotEmpty()
+            var input: RandomAccessFile? = null
+            try {
+                while (true) {
+                    ensureActive()
+                    val importing = state.value.busy
+                    val events = dao.batch(last)
+                    if (events.isEmpty()) {
+                        if (!importing) break
+                        delay(120)
+                        continue
+                    }
+                    val reader = if (needsText) input ?: RandomAccessFile(file, "r").also { input = it } else null
+                    val rows = events.mapNotNull { event ->
+                        val occurrences = if (reader == null) {
+                            if (filters.accepts(event)) 0L else null
+                        } else inspect(reader, event, filters, value)
+                        if (occurrences == null) return@mapNotNull null
                         val position = visible++
                         matches += occurrences
-                        if (occurrences > 0 || filterRows) Selection(position, event.id, occurrences > 0, occurrences) else null
+                        if (occurrences > 0 || materialize) Selection(generation, position, event.id, occurrences > 0, occurrences) else null
+                    }
+                    if (rows.isNotEmpty()) {
+                        checkSpace(root)
+                        dao.select(rows)
+                    }
+                    last = events.last().id
+                    ensureActive()
+                    if (!materialize) {
+                        mutableState.update { if (it.revision == generation) it.copy(matches = matches) else it }
                     }
                 }
-                if (rows.isNotEmpty()) {
-                    checkSpace(root)
-                    dao.select(rows)
-                }
-                last = events.last().id
-                ensureActive()
-                mutableState.update { it.copy(matches = matches, count = if (filterRows) visible else it.count) }
+            } finally {
+                input?.close()
             }
+            visible to matches
         }
 
     suspend fun move(forward: Boolean): SearchHit? {
         val dao = database?.events() ?: return null
         val snapshot = state.value
-        if (!selected || snapshot.matches == 0L) return null
+        val generation = matchGeneration ?: return null
+        if (generation != snapshot.revision || snapshot.matches == 0L) return null
         val current = snapshot.hit
         if (current != null) {
             val ordinal = current.ordinal + if (forward) 1 else -1
@@ -414,8 +518,8 @@ class ViewerModel(application: Application) : AndroidViewModel(application) {
         }
         val position = current?.row?.position
         val next = try {
-            if (forward) dao.next(position) ?: dao.next(null)
-            else dao.previous(position) ?: dao.previous(null)
+            if (forward) dao.next(generation, position) ?: dao.next(generation, null)
+            else dao.previous(generation, position) ?: dao.previous(generation, null)
         } catch (_: IllegalStateException) {
             return null
         } ?: return null

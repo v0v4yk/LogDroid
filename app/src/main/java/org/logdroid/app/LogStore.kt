@@ -7,7 +7,10 @@ import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -36,20 +39,39 @@ interface Events {
     @Query("SELECT DISTINCT logger FROM Event WHERE logger != '' ORDER BY logger LIMIT 2000")
     suspend fun loggers(): List<String>
     @Query("SELECT * FROM Event WHERE id = :id") suspend fun get(id: Long): Event?
+    @Query("SELECT COUNT(*) FROM Event WHERE id < :id") suspend fun positionBefore(id: Long): Int
+    @Query("SELECT id FROM Event ORDER BY id LIMIT 1 OFFSET :position")
+    suspend fun eventAt(position: Int): Long?
+    @Query("SELECT eventId FROM Selection WHERE generation = :generation AND position = :position")
+    suspend fun selectedEventAt(generation: Long, position: Int): Long?
     @Insert suspend fun select(rows: List<Selection>)
-    @Query("DELETE FROM Selection") suspend fun clearSelection()
-    @Query("SELECT Event.* FROM Selection JOIN Event ON Event.id = Selection.eventId ORDER BY Selection.position")
-    fun selectedPages(): PagingSource<Int, Event>
-    @Query("SELECT * FROM Selection WHERE matched AND (:position IS NULL OR position > :position) ORDER BY position LIMIT 1")
-    suspend fun next(position: Int?): Selection?
-    @Query("SELECT * FROM Selection WHERE matched AND (:position IS NULL OR position < :position) ORDER BY position DESC LIMIT 1")
-    suspend fun previous(position: Int?): Selection?
+    @Query("DELETE FROM Selection WHERE generation != :keep") suspend fun pruneSelections(keep: Long)
+    @RawQuery(observedEntities = [Event::class])
+    fun selectedPages(query: SupportSQLiteQuery): PagingSource<Int, Event>
+    @Query("SELECT * FROM Selection WHERE generation = :generation AND eventId >= :id ORDER BY eventId LIMIT 1")
+    suspend fun atOrAfter(generation: Long, id: Long): Selection?
+    @Query("SELECT * FROM Selection WHERE generation = :generation AND eventId < :id ORDER BY eventId DESC LIMIT 1")
+    suspend fun before(generation: Long, id: Long): Selection?
+    @Query("SELECT * FROM Selection WHERE generation = :generation AND matched AND (:position IS NULL OR position > :position) ORDER BY position LIMIT 1")
+    suspend fun next(generation: Long, position: Int?): Selection?
+    @Query("SELECT * FROM Selection WHERE generation = :generation AND matched AND (:position IS NULL OR position < :position) ORDER BY position DESC LIMIT 1")
+    suspend fun previous(generation: Long, position: Int?): Selection?
 }
 
-@Entity(indices = [androidx.room.Index(value = ["matched", "position"])])
-data class Selection(@PrimaryKey val position: Int, val eventId: Long, val matched: Boolean, val occurrences: Long)
+// A published generation is immutable. Pending selection inserts must not
+// invalidate the PagingSource that displays the previous generation.
+internal fun Events.selectedPages(generation: Long) = selectedPages(SimpleSQLiteQuery(
+    "SELECT Event.* FROM Selection JOIN Event ON Event.id = Selection.eventId WHERE Selection.generation = ? ORDER BY Selection.position",
+    arrayOf(generation)
+))
 
-@Database(entities = [Event::class, Selection::class], version = 1, exportSchema = false)
+@Entity(primaryKeys = ["generation", "position"], indices = [
+    androidx.room.Index(value = ["generation", "eventId"]),
+    androidx.room.Index(value = ["generation", "matched", "position"])
+])
+data class Selection(val generation: Long, val position: Int, val eventId: Long, val matched: Boolean, val occurrences: Long)
+
+@Database(entities = [Event::class, Selection::class], version = 2, exportSchema = false)
 abstract class LogDatabase : RoomDatabase() {
     abstract fun events(): Events
 }

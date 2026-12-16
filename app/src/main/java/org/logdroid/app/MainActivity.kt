@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,7 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -29,8 +28,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
@@ -41,19 +40,29 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
-import androidx.paging.compose.itemKey
+import androidx.paging.PagingData
+import androidx.paging.map
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
@@ -62,9 +71,49 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) receive(intent)
+        val settings = getSharedPreferences("appearance", MODE_PRIVATE)
+        @Suppress("DEPRECATION")
+        val installed = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        viewer.beginUpdateCheck(installed)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBBCAFF))) {
-                Surface(Modifier.fillMaxSize()) { Viewer(viewer) }
+            var dark by remember { mutableStateOf(settings.getBoolean("dark", true)) }
+            val update by viewer.stableUpdate.collectAsStateWithLifecycle()
+            var dismissedTag by rememberSaveable { mutableStateOf<String?>(null) }
+            SideEffect {
+                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFFBBCAFF)) else lightColorScheme()) {
+                Surface(Modifier.fillMaxSize()) {
+                    Viewer(viewer, dark) {
+                        dark = !dark
+                        settings.edit().putBoolean("dark", dark).apply()
+                    }
+                }
+                update?.takeIf { it.tag != dismissedTag }?.let { release ->
+                    AlertDialog(
+                        onDismissRequest = { dismissedTag = release.tag },
+                        title = { Text(stringResource(R.string.update_title)) },
+                        text = { Text(stringResource(R.string.update_message, release.tag)) },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                dismissedTag = release.tag
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.url)))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    // No browser is available on this device.
+                                }
+                            }) { Text(stringResource(R.string.update_open)) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { dismissedTag = release.tag }) {
+                                Text(stringResource(R.string.close))
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -93,27 +142,62 @@ private val severityColors = mapOf(
     "INFO" to Color(0xFF7BD9AA), "WARN" to Color(0xFFFFCF5A),
     "ERROR" to Color(0xFFFF747D), "FATAL" to Color(0xFFD8A3FF)
 )
+private val lightSeverityColors = mapOf(
+    "TRACE" to Color(0xFF49566A), "DEBUG" to Color(0xFF12598B),
+    "INFO" to Color(0xFF186343), "WARN" to Color(0xFF795300),
+    "ERROR" to Color(0xFF9B2433), "FATAL" to Color(0xFF73399F)
+)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Viewer(model: ViewerModel) {
+private fun levelColors() =
+    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) lightSeverityColors else severityColors
+
+private data class PresentedEvent(val page: EventPages, val event: Event)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
+@Composable
+private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val pages by model.pages.collectAsStateWithLifecycle()
-    val entries = pages.rows.collectAsLazyPagingItems()
+    val session = state.session
+    val presentation = remember(model, session) {
+        model.pages.flatMapLatest { page ->
+            if (page.session == session) page.rows.map { batch -> batch.map { PresentedEvent(page, it) } }
+            else flowOf(PagingData.empty())
+        }
+    }
+    val entries = presentation.collectAsLazyPagingItems()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::open) }
-    val listState = key(state.session) { rememberLazyListState() }
+    val snapshot = entries.itemSnapshotList
+    val presentedPage = snapshot.items.firstOrNull()?.page
+    val initialAnchor = presentedPage?.anchor?.takeIf { it.position in snapshot.indices }
+    val listState = key(session, presentedPage) {
+        rememberLazyListState(initialAnchor?.position ?: 0, initialAnchor?.offset ?: 0)
+    }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf(model.query) }
     var searchOpen by rememberSaveable { mutableStateOf(model.query.isNotEmpty()) }
     val searchFocus = remember { FocusRequester() }
     var filters by remember { mutableStateOf(model.filters) }
+    LaunchedEffect(state.searching, state.error) {
+        if (!state.searching) filters = model.filters
+    }
     var showFilters by remember { mutableStateOf(false) }
     var showArchive by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var selected by remember(state.session, pages.session) { mutableStateOf(emptyMap<Long, Event>()) }
     var copying by remember(state.session, pages.session) { mutableStateOf(false) }
-    val pageCount = if (pages.session == state.session) entries.itemCount else 0
+    val pageCount = if (pages.session == session) snapshot.size else 0
+    val currentPageCount = if (presentedPage === pages) pageCount else 0
+
+    fun scrollAnchor(): ViewportAnchor? {
+        val page = presentedPage ?: return null
+        val first = listState.firstVisibleItemIndex
+        if (first !in 0 until pageCount) return null
+        val row = snapshot[first]?.event
+        return ViewportAnchor(page.generation, first, row?.id, if (row == null) 0 else listState.firstVisibleItemScrollOffset)
+    }
 
     fun toggleSelection(event: Event) {
         selected = if (event.id in selected) selected - event.id else selected + (event.id to event)
@@ -156,14 +240,17 @@ private fun Viewer(model: ViewerModel) {
     }
 
     fun move(forward: Boolean) {
+        if (currentPageCount == 0) return
         scope.launch {
             val hit = model.move(forward) ?: return@launch
             val position = hit.row.position
+            val page = model.pages.value
             val ready = withTimeoutOrNull(1500) {
-                snapshotFlow { entries.itemCount }.first { it > position }
+                snapshotFlow { entries.itemCount > position && entries.itemSnapshotList.items.firstOrNull()?.page === page }
+                    .first { it }
             }
             val current = model.state.value
-            if (ready != null && hit.revision == current.revision && hit.session == current.session) {
+            if (ready != null && page === model.pages.value && hit.revision == current.revision && hit.session == current.session) {
                 listState.scrollToItem(position)
                 model.navigatedTo(hit)
             }
@@ -172,12 +259,20 @@ private fun Viewer(model: ViewerModel) {
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         TopAppBar(
+            navigationIcon = {
+                IconButton(onClick = toggleTheme) {
+                    Icon(
+                        painterResource(if (dark) R.drawable.ic_day else R.drawable.ic_night),
+                        contentDescription = stringResource(if (dark) R.string.light_theme else R.string.dark_theme)
+                    )
+                }
+            },
             title = { Text(state.name?.ifEmpty { "LogDroid" } ?: stringResource(R.string.log_file), maxLines = 1) },
             actions = { TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.open)) } }
         )
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            if (state.entries.isNotEmpty()) {
+            if (state.entries.size > 1) {
                 TextButton(onClick = { showArchive = true }) { Text(state.entry ?: stringResource(R.string.choose_log)) }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -186,9 +281,9 @@ private fun Viewer(model: ViewerModel) {
                         else stringResource(R.string.filters_count, filters.count))
                 }
                 Text(pluralStringResource(R.plurals.entry_count, state.count, state.count), Modifier.weight(1f))
-                IconButton(enabled = pageCount > 0, onClick = {
+                IconButton(enabled = currentPageCount > 0, onClick = {
                     scope.launch {
-                        if (model.pages.value === pages && entries.itemCount > 0) {
+                        if (model.pages.value === pages && entries.itemSnapshotList.items.firstOrNull()?.page === pages) {
                             listState.scrollToItem(entries.itemCount - 1)
                         }
                     }
@@ -212,8 +307,8 @@ private fun Viewer(model: ViewerModel) {
                         singleLine = true,
                         modifier = Modifier.weight(1f).focusRequester(searchFocus)
                     )
-                    TextButton(enabled = state.matches > 0L, onClick = { move(false) }) { Text("↑") }
-                    TextButton(enabled = state.matches > 0L, onClick = { move(true) }) { Text("↓") }
+                    TextButton(enabled = state.matches > 0L && currentPageCount > 0, onClick = { move(false) }) { Text("↑") }
+                    TextButton(enabled = state.matches > 0L && currentPageCount > 0, onClick = { move(true) }) { Text("↓") }
                 }
                 if (query.isNotEmpty()) {
                     // Above Int.MAX_VALUE only the final two digits affect Russian plurals.
@@ -244,14 +339,17 @@ private fun Viewer(model: ViewerModel) {
                         val names = selected.values.map { it.logger }.filter { it.isNotEmpty() }.toSet()
                         filters = filters.copy(included = filters.included - names, excluded = filters.excluded + names)
                         selected = emptyMap()
-                        model.updateQuery(query, filters)
+                        model.updateQuery(query, filters, scrollAnchor())
                     }) { Text(stringResource(R.string.exclude_loggers)) }
                 }
             }
             Box(Modifier.weight(1f)) {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    items(pageCount, key = entries.itemKey { "${state.session}:${it.id}" }) { index ->
-                        val event = entries[index]
+                    items(pageCount, key = { index ->
+                        snapshot.getOrNull(index)?.event?.id?.let { "$session:$it" } ?: "placeholder:$index"
+                    }) { index ->
+                        if (entries.itemSnapshotList === snapshot && index in snapshot.indices) entries[index]
+                        val event = snapshot.getOrNull(index)?.event
                         if (event == null) {
                             Spacer(Modifier.height(64.dp))
                         } else {
@@ -263,11 +361,12 @@ private fun Viewer(model: ViewerModel) {
                         }
                     }
                 }
-                FastScrollIndicator(listState, pageCount, Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(5.dp))
+                FastScrollIndicator(listState, currentPageCount, pages,
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(36.dp))
             }
         }
     }
-    if (showArchive) {
+    if (showArchive && state.entries.size > 1) {
         AlertDialog(
             onDismissRequest = { showArchive = false },
             title = { Text(stringResource(R.string.archive_logs)) },
@@ -287,47 +386,58 @@ private fun Viewer(model: ViewerModel) {
     if (showFilters) {
         FilterSheet(model, filters, dismiss = { showFilters = false }) {
             filters = it
-            model.updateQuery(query, it)
+            model.updateQuery(query, it, scrollAnchor())
             showFilters = false
         }
     }
 }
 
 @Composable
-private fun FastScrollIndicator(list: LazyListState, total: Int, modifier: Modifier) {
+private fun FastScrollIndicator(list: LazyListState, total: Int, pages: EventPages, modifier: Modifier) {
     var visible by remember(list) { mutableStateOf(false) }
-    LaunchedEffect(list) {
-        var index = list.firstVisibleItemIndex
-        var offset = list.firstVisibleItemScrollOffset
-        var time = SystemClock.uptimeMillis()
-        var lastFast = time - 1000
-        snapshotFlow {
-            Triple(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, list.isScrollInProgress)
-        }.collectLatest { (nextIndex, nextOffset, scrolling) ->
-            val now = SystemClock.uptimeMillis()
-            val layout = list.layoutInfo
-            val viewport = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1)
-            val rowSize = viewport / layout.visibleItemsInfo.size.coerceAtLeast(1)
-            val distance = kotlin.math.abs((nextIndex - index).toLong() * rowSize + nextOffset - offset)
-            if (scrolling && distance * 1000 > viewport.toLong() * 2 * (now - time).coerceAtLeast(1)) lastFast = now
-            visible = scrolling && now - lastFast <= 200
-            index = nextIndex
-            offset = nextOffset
-            time = now
-            if (visible) {
-                delay((200 - (now - lastFast)).coerceAtLeast(0))
+    var dragging by remember(list, pages) { mutableStateOf(false) }
+    var dragFraction by remember(list, pages) { mutableFloatStateOf(0f) }
+    val currentTotal by rememberUpdatedState(total)
+    LaunchedEffect(list, pages) {
+        snapshotFlow { list.isScrollInProgress || dragging }.collectLatest { active ->
+            if (active) visible = true
+            else {
+                delay(2000)
                 visible = false
             }
         }
     }
-    if (visible && total > 1) {
-        val color = MaterialTheme.colorScheme.primary
-        Canvas(modifier) {
-            val rows = list.layoutInfo.visibleItemsInfo.size
-            if (rows < total) {
-                val height = (size.height * rows / total).coerceIn(minOf(24.dp.toPx(), size.height), size.height)
-                val fraction = (list.firstVisibleItemIndex.toFloat() / (total - rows)).coerceIn(0f, 1f)
-                drawRect(color, Offset(0f, (size.height - height) * fraction), Size(size.width, height))
+    val rows = list.layoutInfo.visibleItemsInfo.size
+    val visibleRows by rememberUpdatedState(rows)
+    if ((visible || dragging) && total > rows && rows > 0) {
+        BoxWithConstraints(modifier.padding(end = 3.dp)) {
+            val handle = minOf(44.dp, maxHeight)
+            val travel = maxHeight - handle
+            val travelPx = with(LocalDensity.current) { travel.toPx() }.coerceAtLeast(1f)
+            val fraction = (list.firstVisibleItemIndex.toFloat() / (total - rows)).coerceIn(0f, 1f)
+            val currentFraction by rememberUpdatedState(fraction)
+            Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(3.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+            Box(Modifier.align(Alignment.TopEnd)
+                .offset(y = travel * if (dragging) dragFraction else fraction)
+                .size(width = 32.dp, height = handle)
+                .pointerInput(list, pages, travelPx) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragFraction = currentFraction; dragging = true },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false }
+                    ) { change, amount ->
+                        change.consume()
+                        dragFraction = (dragFraction + amount / travelPx).coerceIn(0f, 1f)
+                        if (currentTotal > 0) {
+                            val target = if (dragFraction == 1f) currentTotal - 1
+                            else (dragFraction * (currentTotal - visibleRows).coerceAtLeast(0)).roundToInt()
+                            list.requestScrollToItem(target)
+                        }
+                    }
+                }, contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.width(10.dp).fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary, CircleShape))
             }
         }
     }
@@ -346,7 +456,8 @@ private fun EventRow(
     val expandedHit by produceState(TextWindow(""), event, expanded, session, hit, query) {
         value = if (expanded && hit != null) model.text(event, true, session, hit, query) else TextWindow("")
     }
-    val color = severityColors[event.level] ?: MaterialTheme.colorScheme.outline
+    val messageText = remember(message, query) { highlightMarkup(message, query) }
+    val color = levelColors()[event.level] ?: MaterialTheme.colorScheme.outline
     val hasHeader = event.time.isNotEmpty()
     Column(Modifier.fillMaxWidth()
         .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
@@ -367,10 +478,11 @@ private fun EventRow(
             if (expanded) Text(highlight(event.logger, query), style = MaterialTheme.typography.labelMedium)
         }
         if (expandedHit.active != null) {
-            Text(highlight(expandedHit.text, query, expandedHit.active), fontFamily = FontFamily.Monospace)
+            val contextText = remember(expandedHit, query) { highlightMarkup(expandedHit, query) }
+            Text(contextText, fontFamily = FontFamily.Monospace)
             HorizontalDivider()
         }
-        Text(highlight(message.text, query, message.active), fontFamily = FontFamily.Monospace,
+        Text(messageText, fontFamily = FontFamily.Monospace,
             maxLines = if (expanded || hit != null) Int.MAX_VALUE else 3)
         if (message.truncated && expanded) {
             Text(stringResource(R.string.truncated_entry), style = MaterialTheme.typography.labelMedium)
@@ -404,22 +516,57 @@ private fun CompactLogger(name: String, query: String, modifier: Modifier) {
     }
 }
 
-private fun highlight(text: String, query: String, active: IntRange? = null) = buildAnnotatedString {
+private fun highlightMarkup(window: TextWindow, query: String): androidx.compose.ui.text.AnnotatedString {
+    val rendered = renderLogMarkup(window.text)
+    val active = window.active?.let(rendered::map)
+    if (window.active != null && active == null) return highlight(window.text, query, window.active)
+    return highlight(rendered.text, query, active, rendered.styles)
+}
+
+private fun LogStyle.span(): SpanStyle = when (name) {
+    "b" -> SpanStyle(fontWeight = FontWeight.Bold)
+    "strong" -> SpanStyle(fontWeight = FontWeight.ExtraBold)
+    "i", "em" -> SpanStyle(fontStyle = FontStyle.Italic)
+    "sub" -> SpanStyle(baselineShift = BaselineShift.Subscript)
+    "sup" -> SpanStyle(baselineShift = BaselineShift.Superscript)
+    "del" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+    "ins" -> SpanStyle(textDecoration = TextDecoration.Underline)
+    "mark" -> SpanStyle(background = Color.Yellow, color = Color.Black)
+    "big" -> SpanStyle(fontSize = 1.15.em)
+    "small" -> SpanStyle(fontSize = 0.85.em)
+    "extrabig" -> SpanStyle(fontSize = 1.3.em)
+    "extrasmall" -> SpanStyle(fontSize = 0.7.em)
+    "font" -> {
+        val color = fontAttribute("color")?.let {
+            val value = if (it.startsWith('#') && it.length == 4) {
+                "#" + it.drop(1).map { digit -> "$digit$digit" }.joinToString("")
+            } else it
+            runCatching { Color(android.graphics.Color.parseColor(value)) }.getOrNull()
+        } ?: Color.Unspecified
+        val family = when (fontAttribute("face")?.lowercase()) {
+            "monospace", "consolas", "courier new" -> FontFamily.Monospace
+            "serif", "times new roman" -> FontFamily.Serif
+            "sans-serif", "arial", "segoe ui" -> FontFamily.SansSerif
+            else -> null
+        }
+        SpanStyle(color = color, fontFamily = family)
+    }
+    else -> SpanStyle()
+}
+
+private fun highlight(text: String, query: String, active: IntRange? = null, styles: List<LogStyle> = emptyList()) = buildAnnotatedString {
+    append(text)
+    styles.forEach { addStyle(it.span(), it.start, it.end) }
     if (query.isEmpty()) {
-        append(text)
         return@buildAnnotatedString
     }
     var start = 0
     while (start < text.length) {
         val match = text.indexOf(query, start, ignoreCase = true)
         if (match < 0) break
-        append(text.substring(start, match))
         start = match + query.length
-        withStyle(SpanStyle(background = Color(0xFF725210), color = Color.White)) {
-            append(text.substring(match, start))
-        }
+        addStyle(SpanStyle(background = Color(0xFF725210), color = Color.White), match, start)
     }
-    append(text.substring(start))
     if (active != null) {
         addStyle(SpanStyle(background = Color(0xFFFFCF5A), color = Color.Black), active.first, active.last + 1)
     }
@@ -430,6 +577,7 @@ private fun highlight(text: String, query: String, active: IntRange? = null) = b
 private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Unit, apply: (Filters) -> Unit) {
     var draft by remember { mutableStateOf(current) }
     var loggerSearch by remember { mutableStateOf("") }
+    var showLevels by remember { mutableStateOf(false) }
     val loggers by produceState(emptyList()) { value = model.loggers() }
     val loggerNames = remember(loggers, draft.included, draft.excluded, loggerSearch) {
         (loggers + draft.included + draft.excluded).distinct().filter { it.contains(loggerSearch, true) }
@@ -448,12 +596,35 @@ private fun FilterSheet(model: ViewerModel, current: Filters, dismiss: () -> Uni
                 OutlinedTextField(draft.excludes, { draft = draft.copy(excludes = it.take(4096)) },
                     label = { Text(stringResource(R.string.exclude)) }, modifier = Modifier.fillMaxWidth())
             }
-            items(severityColors.keys.toList()) { level ->
-                MatchControl(level, level in draft.levels, level in draft.excludedLevels) { mode ->
-                    draft = draft.copy(
-                        levels = draft.levels.with(level, mode == MatchMode.INCLUDE),
-                        excludedLevels = draft.excludedLevels.with(level, mode == MatchMode.EXCLUDE)
-                    )
+            item {
+                val minimum = severityColors.keys.firstOrNull { it in draft.levels }
+                Box {
+                    OutlinedButton(onClick = { showLevels = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.log_levels, minimum ?: stringResource(R.string.filter_any),
+                            draft.excludedLevels.size))
+                    }
+                    DropdownMenu(expanded = showLevels, onDismissRequest = { showLevels = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.filter_any)) }, onClick = {
+                            draft = draft.copy(levels = emptySet())
+                            showLevels = false
+                        })
+                        for ((level, color) in levelColors()) {
+                            DropdownMenuItem(
+                                modifier = if (level == minimum) Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                                    else Modifier,
+                                text = { Text(level, color = color) },
+                                leadingIcon = {
+                                    Checkbox(checked = level !in draft.excludedLevels, onCheckedChange = { enabled ->
+                                        draft = draft.copy(excludedLevels = draft.excludedLevels.with(level, !enabled))
+                                    })
+                                },
+                                onClick = {
+                                    draft = draft.copy(levels = severityColors.keys.dropWhile { it != level }.toSet())
+                                    showLevels = false
+                                }
+                            )
+                        }
+                    }
                 }
             }
             item {
@@ -485,17 +656,12 @@ private fun MatchControl(name: String, included: Boolean, excluded: Boolean, pic
         included -> MatchMode.INCLUDE
         else -> MatchMode.ANY
     }
-    Column(Modifier.fillMaxWidth()) {
-        Text(name, style = MaterialTheme.typography.labelLarge)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            MatchMode.entries.forEachIndexed { index, mode ->
-                SegmentedButton(selected = mode == selected, onClick = { pick(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(index, MatchMode.entries.size)) {
-                    Text(stringResource(mode.label))
-                }
-            }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        val next = MatchMode.entries[(selected.ordinal + 1) % MatchMode.entries.size]
+        FilterChip(selected = selected != MatchMode.ANY, onClick = { pick(next) },
+            label = { Text(stringResource(selected.label)) })
         }
-    }
 }
 
 private fun Set<String>.with(value: String, present: Boolean) = if (present) this + value else this - value

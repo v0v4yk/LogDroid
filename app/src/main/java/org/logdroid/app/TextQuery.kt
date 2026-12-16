@@ -32,13 +32,15 @@ internal suspend fun clipboardText(input: RandomAccessFile, events: Collection<E
         val end = Math.addExact(event.offset, event.length)
         require(event.messageOffset in event.offset..end && end <= input.length())
         val message = reader(input, event.messageOffset, end)
+        val raw = StringBuilder()
         while (true) {
             currentCoroutineContext().ensureActive()
             val count = message.read(buffer)
             if (count < 0) break
-            if (result.length + count > CLIPBOARD_CHAR_LIMIT) return null
-            result.append(buffer, 0, count)
+            if (raw.length + count > CLIPBOARD_CHAR_LIMIT) return null
+            raw.append(buffer, 0, count)
         }
+        result.append(renderLogMarkup(raw.toString()).text)
         if (result.length > CLIPBOARD_CHAR_LIMIT) return null
     }
     return result.toString()

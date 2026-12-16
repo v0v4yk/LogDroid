@@ -4,6 +4,8 @@ English · [Русский](README.ru.md)
 
 LogDroid is an offline Log4j viewer for Android. It opens UTF-8 logs and ZIP archives through the system file picker and Share menu. Logs and their index stay in the app's private cache. The import cache is cleared when a new app process starts.
 
+On startup, LogDroid checks the public GitHub release API for a newer stable APK. The check works independently of log viewing and sends no log or file information.
+
 The interface supports English and Russian. LogDroid follows the Android language setting and uses English for other languages. On Android 13 and later, you can choose a language specifically for LogDroid in system settings.
 
 ## Installation and build
