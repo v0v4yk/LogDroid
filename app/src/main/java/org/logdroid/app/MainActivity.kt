@@ -54,12 +54,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.PagingData
 import androidx.paging.map
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
@@ -154,17 +152,15 @@ private fun levelColors() =
 
 private data class PresentedEvent(val page: EventPages, val event: Event)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
-    val pages by model.pages.collectAsStateWithLifecycle()
+    val pages = model.pages.collectAsStateWithLifecycle().value
     val session = state.session
-    val presentation = remember(model, session) {
-        model.pages.flatMapLatest { page ->
-            if (page.session == session) page.rows.map { batch -> batch.map { PresentedEvent(page, it) } }
-            else flowOf(PagingData.empty())
-        }
+    val presentation = remember(pages, session) {
+        if (pages.session == session) pages.rows.map { batch -> batch.map { PresentedEvent(pages, it) } }
+        else flowOf(PagingData.empty())
     }
     val entries = presentation.collectAsLazyPagingItems()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::open) }
@@ -244,34 +240,32 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
         scope.launch {
             val hit = model.move(forward) ?: return@launch
             val position = hit.row.position
-            val page = model.pages.value
             val ready = withTimeoutOrNull(1500) {
-                snapshotFlow { entries.itemCount > position && entries.itemSnapshotList.items.firstOrNull()?.page === page }
+                snapshotFlow { entries.itemCount > position && entries.itemSnapshotList.items.firstOrNull()?.page === pages }
                     .first { it }
             }
             val current = model.state.value
-            if (ready != null && page === model.pages.value && hit.revision == current.revision && hit.session == current.session) {
+            if (ready != null && pages === model.pages.value && hit.revision == current.revision && hit.session == current.session) {
                 listState.scrollToItem(position)
                 model.navigatedTo(hit)
             }
         }
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
-        TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = toggleTheme) {
-                    Icon(
-                        painterResource(if (dark) R.drawable.ic_day else R.drawable.ic_night),
-                        contentDescription = stringResource(if (dark) R.string.light_theme else R.string.dark_theme)
-                    )
-                }
-            },
-            title = { Text(state.name?.ifEmpty { "LogDroid" } ?: stringResource(R.string.log_file), maxLines = 1) },
-            actions = { TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.open)) } }
-        )
-    }) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = toggleTheme) {
+                        Icon(
+                            painterResource(if (dark) R.drawable.ic_day else R.drawable.ic_night),
+                            contentDescription = stringResource(if (dark) R.string.light_theme else R.string.dark_theme)
+                        )
+                    }
+                },
+                title = { Text(state.name?.ifEmpty { "LogDroid" } ?: stringResource(R.string.log_file), maxLines = 1) },
+                actions = { TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.open)) } }
+            )
             if (state.entries.size > 1) {
                 TextButton(onClick = { showArchive = true }) { Text(state.entry ?: stringResource(R.string.choose_log)) }
             }
@@ -280,7 +274,7 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                     Text(if (filters.count == 0) stringResource(R.string.filters)
                         else stringResource(R.string.filters_count, filters.count))
                 }
-                Text(pluralStringResource(R.plurals.entry_count, state.count, state.count), Modifier.weight(1f))
+                Text(pluralStringResource(R.plurals.entry_count, pageCount, pageCount), Modifier.weight(1f))
                 IconButton(enabled = currentPageCount > 0, onClick = {
                     scope.launch {
                         if (model.pages.value === pages && entries.itemSnapshotList.items.firstOrNull()?.page === pages) {
@@ -349,12 +343,13 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                         snapshot.getOrNull(index)?.event?.id?.let { "$session:$it" } ?: "placeholder:$index"
                     }) { index ->
                         if (entries.itemSnapshotList === snapshot && index in snapshot.indices) entries[index]
-                        val event = snapshot.getOrNull(index)?.event
-                        if (event == null) {
+                        val row = snapshot.getOrNull(index)?.takeIf { it.page.session == session }
+                        if (row == null) {
                             Spacer(Modifier.height(64.dp))
                         } else {
-                            val hit = state.hit?.takeIf { it.row.eventId == event.id }
-                            EventRow(model, event, query, pages.session, hit, event.id in selected,
+                            val event = row.event
+                            val hit = state.hit?.takeIf { it.session == row.page.session && it.row.eventId == event.id }
+                            EventRow(model, event, query, row.page.session, hit, event.id in selected,
                                 toggleSelection = { toggleSelection(event) },
                                 selectOnClick = selected.isNotEmpty())
                             HorizontalDivider()
@@ -365,6 +360,7 @@ private fun Viewer(model: ViewerModel, dark: Boolean, toggleTheme: () -> Unit) {
                     Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(36.dp))
             }
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
     if (showArchive && state.entries.size > 1) {
         AlertDialog(
